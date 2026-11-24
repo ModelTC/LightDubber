@@ -10,6 +10,12 @@ import numpy as np
 SPEECH_GUARD = 0.04
 
 
+def overlaps_frames(interval, first, last, fps):
+    """Compare half-open intervals on the dialogue's 48 kHz sample grid."""
+    return (round(interval["start"] * 48000) < round(last * 48000 / fps)
+            and round(interval["end"] * 48000) > round(first * 48000 / fps))
+
+
 def roi_mode(plan, person, shot_id, track_ids=()):
     if person is None:
         return "landmarks"
@@ -159,6 +165,7 @@ def plan_jobs(plan, targets, matches, context, edit_context):
     by_source = {match["source_index"]: match for match in matches}
     jobs, fps = [], plan["fps"]
     for index, source in enumerate(plan["utterances"]):
+        source_parts = source.get("source_parts") or [source]
         match = by_source.get(index)
         selected = [] if match is None else [targets[number] for number in match["target_indices"]]
         speech_start = min([source["start"], *[segment["start"] for segment in selected]])
@@ -166,7 +173,8 @@ def plan_jobs(plan, targets, matches, context, edit_context):
         core_start = math.floor((speech_start - SPEECH_GUARD) * fps)
         core_end = math.ceil((speech_end + SPEECH_GUARD) * fps)
         for shot in plan["shots"]:
-            if math.ceil(speech_end * fps) <= shot["start_frame"] or math.floor(speech_start * fps) >= shot["end_frame"]:
+            if not any(overlaps_frames(part, shot["start_frame"], shot["end_frame"], fps)
+                       for part in (*source_parts, *selected)):
                 continue
             first = max(shot["start_frame"], math.floor((speech_start - context) * fps))
             last = min(shot["end_frame"], math.ceil((speech_end + context) * fps))
@@ -178,6 +186,12 @@ def plan_jobs(plan, targets, matches, context, edit_context):
             if match is None:
                 reason = "no_target_match"
             elif source["person_id"] is None:
+                reason = "unbound_speaker"
+            elif len(source_parts) > 1 and not any(
+                part["person_id"] == source["person_id"]
+                and overlaps_frames(part, shot["start_frame"], shot["end_frame"], fps)
+                for part in source_parts
+            ):
                 reason = "unbound_speaker"
             elif len(records) != last - first:
                 reason = "missing_core_face_track"
@@ -193,7 +207,7 @@ def plan_jobs(plan, targets, matches, context, edit_context):
                          "edit_ends_at_shot_cut": edit_last == shot["end_frame"],
                          "source_text": source["text"], "source_interval": {"start": source["start"], "end": source["end"]},
                          "source_speech_intervals": [{"start": part["start"], "end": part["end"]}
-                                                     for part in source.get("source_parts", [source])],
+                                                     for part in source_parts],
                          "target_text": " ".join(segment["text"].strip() for segment in selected),
                          "target_interval": None if not selected else {"start": selected[0]["start"], "end": selected[-1]["end"]},
                          "target_speech_intervals": [{"start": segment["start"], "end": segment["end"]} for segment in selected],

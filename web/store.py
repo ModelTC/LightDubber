@@ -1,0 +1,152 @@
+"""Persist browser sessions, shared uploads and the classic job queue in SQLite."""
+
+import hashlib
+import math
+import os
+import secrets
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+
+from runtime.config import ROOT
+
+COOKIE = "dub_session"
+
+
+@dataclass
+class Settings:
+    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DUB_DATA_DIR", ROOT / "outputs/web")))
+    config: Path = field(default_factory=lambda: Path(os.environ.get("DUB_CONFIG", ROOT / "config.local.json")))
+    gpus: tuple[int, ...] = field(default_factory=lambda: tuple(int(value) for value in os.environ.get("DUB_GPUS", "0").split(",")))
+    python: str = field(default_factory=lambda: os.environ.get("DUB_PYTHON", sys.executable))
+    max_upload_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_UPLOAD_MB", "1024")) * 1024**2)
+    max_duration_seconds: float = field(default_factory=lambda: float(os.environ.get("DUB_MAX_DURATION_SECONDS", "0")))
+    min_free_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_MIN_FREE_GB", "20")) * 1024**3)
+    max_pending: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_PENDING", "8")))
+    session_pending: int = field(default_factory=lambda: int(os.environ.get("DUB_SESSION_PENDING", "4")))
+    chunk_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_UPLOAD_CHUNK_MB", "8")) * 1024**2)
+    max_concurrent_uploads: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_CONCURRENT_UPLOADS", "16")))
+    upload_ttl_seconds: int = 3600
+
+    def __post_init__(self):
+        self.data_dir = self.data_dir.resolve()
+        self.config = self.config.resolve()
+        if (not self.gpus or len(set(self.gpus)) != len(self.gpus) or min(self.gpus) < 0 or
+                min(self.max_upload_bytes, self.chunk_bytes, self.max_pending, self.session_pending, self.max_concurrent_uploads) <= 0 or
+                not math.isfinite(self.max_duration_seconds) or self.max_duration_seconds < 0):
+            raise ValueError("GPU and queue/upload limits must be valid; duration limit must be nonnegative")
+
+
+class Store:
+    def __init__(self, settings):
+        self.settings = settings
+        for directory in (settings.data_dir, settings.data_dir / "uploads", settings.data_dir / "jobs"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            directory.chmod(0o700)
+        self.path = settings.data_dir / "queue.sqlite3"
+        with self.connection() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS uploads (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT NOT NULL,
+                    size INTEGER NOT NULL, offset INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'uploading', created_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, upload_id TEXT UNIQUE NOT NULL,
+                    source_language TEXT NOT NULL, target_language TEXT NOT NULL,
+                    duration_mode TEXT NOT NULL DEFAULT 'fixed',
+                    profile TEXT NOT NULL DEFAULT 'modern', assigned_gpu INTEGER,
+                    duration REAL NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                    recoveries INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
+            """)
+        self.path.chmod(0o600)
+
+    @contextmanager
+    def connection(self, write=False):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        try:
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def job(self, job_id, owner=None):
+        with self.connection() as db:
+            row = db.execute("SELECT j.*, u.filename FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.id=?", (job_id,)).fetchone()
+        if row is None or owner is not None and row["owner"] != owner:
+            raise HTTPException(404, "任务不存在")
+        return row
+
+    def upload(self, db, upload_id, owner):
+        row = db.execute("SELECT * FROM uploads WHERE id=? AND owner=?", (upload_id, owner)).fetchone()
+        if row is None:
+            raise HTTPException(404, "上传不存在")
+        return row
+
+    def upload_path(self, upload_id):
+        return self.settings.data_dir / "uploads" / upload_id / "source"
+
+    def append_upload(self, upload_id, owner, offset, data):
+        with self.connection(write=True) as db:
+            row = self.upload(db, upload_id, owner)
+            if row["status"] != "uploading" or offset != row["offset"]:
+                raise HTTPException(409, "上传偏移或状态不匹配，请重新上传")
+            if offset + len(data) > row["size"]:
+                raise HTTPException(413, "上传内容超过申报文件大小")
+            with self.upload_path(upload_id).open("r+b") as handle:
+                handle.truncate(offset)
+                handle.seek(offset)
+                handle.write(data)
+            offset += len(data)
+            db.execute("UPDATE uploads SET offset=?,created_at=? WHERE id=?", (offset, time.time(), upload_id))
+        return offset
+
+    def output(self, job_id):
+        return self.settings.data_dir / "jobs" / job_id / "output"
+
+    def capacity(self, db, owner, include_uploads=False):
+        pending = "SELECT owner FROM jobs WHERE status IN ('queued','running')"
+        if include_uploads:
+            pending += " UNION ALL SELECT owner FROM uploads WHERE status='uploading'"
+        rows = db.execute(pending).fetchall()
+        if len(rows) >= self.settings.max_pending:
+            raise HTTPException(429, "当前队列已满，请稍后再试")
+        if sum(row["owner"] == owner for row in rows) >= self.settings.session_pending:
+            raise HTTPException(429, f"每个浏览器最多同时处理 {self.settings.session_pending} 个视频，请等待已有任务完成")
+
+    def expire_uploads(self, db):
+        expired = db.execute("SELECT id FROM uploads WHERE status='uploading' AND created_at<?",
+                             (time.time() - self.settings.upload_ttl_seconds,)).fetchall()
+        for row in expired:
+            # These paths were created by this service, never supplied by users.
+            self.upload_path(row["id"]).unlink(missing_ok=True)
+            db.execute("UPDATE uploads SET status='expired' WHERE id=?", (row["id"],))
+
+    def session(self, request, mutate=False):
+        token = request.cookies.get(COOKIE, "")
+        owner = hashlib.sha256(token.encode()).hexdigest()
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM sessions WHERE id=?", (owner,)).fetchone()
+        if row is None:
+            raise HTTPException(401, "请刷新页面后重试")
+        if mutate:
+            origin = request.headers.get("origin")
+            if request.headers.get("sec-fetch-site") == "cross-site" or origin and urlsplit(origin).netloc != request.headers.get("host"):
+                raise HTTPException(403, "不允许跨站请求")
+            if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), row["csrf"]):
+                raise HTTPException(403, "请求校验失败，请刷新页面")
+        return owner

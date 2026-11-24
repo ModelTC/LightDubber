@@ -3,7 +3,8 @@
 import math
 import re
 
-from stages.recognition.utils import SAMPLE_RATE, punctuated_words
+from stages.recognition.mixed_language import _script
+from stages.recognition.utils import SAMPLE_RATE, WORD_GAP_SECONDS, punctuated_words
 
 TIMESTAMP_STEP = .08
 
@@ -149,3 +150,167 @@ def repair_word_times(raw, transcript, clip, language, align, turns=()):
         previous = last
     result.extend(words[previous:])
     return result, diagnostics
+
+
+def phrase_ranges(words):
+    """Keep source punctuation as the boundary for local alignment checks."""
+    first = 0
+    for index, word in enumerate(words):
+        if index + 1 < len(words) and not re.search(r"[，,;；:：。！？.!?][\"'”’」）)]*\s*$", word["word"]):
+            continue
+        last = index + 1
+        yield first, last
+        first = last
+
+
+def collapsed_phrases(words):
+    """Locate punctuated phrases whose remaining word times cannot place the text."""
+    phrases = []
+    for first, last in phrase_ranges(words):
+        phrase = words[first:last]
+        missing = sum(row["end"] <= row["start"] for row in phrase)
+        has_gap = any(right["start"] - left["end"] > WORD_GAP_SECONDS for left, right in zip(phrase, phrase[1:]))
+        if missing >= 2 and missing * 2 >= len(phrase) and has_gap:
+            text = "".join(row["word"] for row in phrase)
+            if _script(text) not in {None, "mixed", "unknown"}:
+                phrases.append((first, last, text))
+    return phrases
+
+
+def internal_alignment_gap(words):
+    return any(right["start"] - left["end"] > WORD_GAP_SECONDS
+               for first, last in phrase_ranges(words)
+               for left, right in zip(words[first:last], words[first + 1:last]))
+
+
+def displaced_phrase_candidates(words, turns, duration):
+    """Find sentence fragments whose separated words contradict acoustic turns."""
+    phrases = list(phrase_ranges(words))
+    candidates, consumed = [], 0
+    for position, (first, last) in enumerate(phrases):
+        phrase = words[first:last]
+        if first < consumed or not internal_alignment_gap(phrase):
+            continue
+        overlaps = [(sum(max(0., min(word["end"], turn["end"]) - max(word["start"], turn["start"]))
+                         for word in phrase), turn) for turn in turns]
+        if not overlaps:
+            continue
+        support, anchor = max(overlaps, key=lambda item: item[0])
+        timed = sum(word["end"] - word["start"] for word in phrase)
+        if support <= 0 or support <= timed / 2:
+            continue
+        if all(anchor["start"] - TIMESTAMP_STEP <= word["start"]
+               and word["end"] <= anchor["end"] + TIMESTAMP_STEP for word in phrase):
+            continue
+        # A following untimed reaction may have been attached to the displaced
+        # tail. Verify it with the source phrase instead of inheriting that time.
+        for next_first, next_last in phrases[position + 1:]:
+            if next_first != last or any(word["end"] > word["start"] for word in words[next_first:next_last]):
+                break
+            last = next_last
+        lower = words[first - 1]["end"] if first else 0.
+        upper = words[last]["start"] if last < len(words) else duration
+        end = anchor["end"]
+        if last > phrases[position][1]:
+            end = max(turn["end"] for turn in turns if anchor["start"] <= turn["start"] < upper)
+        start, end = max(lower, anchor["start"] - 2 * TIMESTAMP_STEP), min(upper, end + 2 * TIMESTAMP_STEP)
+        speakers = {turn["speaker_id"] for turn in turns
+                    if min(end, turn["end"]) - max(start, turn["start"]) > TIMESTAMP_STEP}
+        if len(speakers) != 1 or not 2 * TIMESTAMP_STEP <= end - start <= 8:
+            continue
+        candidates.append({"first": first, "last": last, "text": "".join(word["word"] for word in words[first:last]),
+                           "crop_start": start, "crop_end": end, "speaker_id": next(iter(speakers))})
+        consumed = last
+    return candidates
+
+
+def realign_displaced_phrases(words, candidates, clip, language, recognize, align):
+    """Move timed words only after an independent crop confirms the complete text."""
+    repaired, diagnostics, previous, recognized = [], [], 0, {}
+    for candidate in candidates:
+        first, last = candidate["first"], candidate["last"]
+        start, end, text = candidate["crop_start"], candidate["crop_end"], candidate["text"]
+        key = (round(start * SAMPLE_RATE), round(end * SAMPLE_RATE))
+        if key not in recognized:
+            recognized[key] = recognize(clip[key[0]:key[1]], language)["transcription"]
+        transcript = recognized[key]
+        diagnostic = {**candidate, "recognized_text": transcript, "words_before": words[first:last]}
+        diagnostics.append(diagnostic)
+        if normalized_speech(transcript) != normalized_speech(text):
+            diagnostic["status"] = "transcript_mismatch"
+            continue
+        local = read_local_alignment(align, clip, language, text, start, end)
+        if not local or internal_alignment_gap(local) or missing_units(local) > missing_units(words[first:last]):
+            diagnostic["status"] = "unreliable_local_alignment"
+            continue
+        local = [{**word, "alignment_repair": f"verified_displacement_{first}",
+                  "alignment_speaker_hint": candidate["speaker_id"]} for word in local]
+        repaired.extend(words[previous:first])
+        repaired.extend(local)
+        previous = last
+        diagnostic.update(status="applied", words_after=local)
+    return repaired + words[previous:], diagnostics
+
+
+def normalized_speech(text):
+    return "".join(character for character in text.casefold() if character.isalnum())
+
+
+def probe_phrase(clip, language, text, start, end, recognize):
+    """Bracket a phrase by removing audio until its full transcript disappears."""
+    expected = normalized_speech(text)
+
+    def matches(left, right):
+        region = clip[round(left * SAMPLE_RATE):round(right * SAMPLE_RATE)]
+        return normalized_speech(recognize(region, language)["transcription"]) == expected
+
+    if not matches(start, end):
+        return None
+    left, right = start, end
+    while right - left > 2 * TIMESTAMP_STEP:
+        middle = (left + right) / 2
+        if matches(start, middle):
+            if right == end and matches(middle, end):
+                # Two disjoint crops recognize the complete phrase; this occurrence is ambiguous.
+                return None
+            right = middle
+        else:
+            left = middle
+    # Leave two aligner ticks for a word that ASR recognizes from a partial syllable.
+    finish = min(end, right + 2 * TIMESTAMP_STEP)
+    left, right = start, finish
+    while right - left > 2 * TIMESTAMP_STEP:
+        middle = (left + right) / 2
+        if matches(middle, finish):
+            left = middle
+        else:
+            right = middle
+    begin = max(start, left - 2 * TIMESTAMP_STEP)
+    if finish - begin >= 2 * TIMESTAMP_STEP and matches(begin, finish):
+        return begin, finish
+    return None
+
+
+def verify_phrase_times(words, phrases, clip, language, turns, recognize):
+    """Use an independently transcribed interval when individual words cannot be timed."""
+    repaired, diagnostics, previous = [], [], 0
+    for first, last, text in phrases:
+        # The original point estimates of untimed words can be very far off.
+        # Adjacent words bound the search; never borrow another phrase's speech.
+        left = max(words[first - 1]["end"] if first else 0., words[first]["start"] - .4)
+        right = min(words[last]["start"] if last < len(words) else len(clip) / SAMPLE_RATE,
+                    words[last - 1]["end"] + .4)
+        speakers = {turn["speaker_id"] for turn in turns
+                    if min(right, turn["end"]) - max(left, turn["start"]) > TIMESTAMP_STEP}
+        if len(speakers) > 1 or not WORD_GAP_SECONDS <= right - left <= 8:
+            continue
+        interval = probe_phrase(clip, language, text, left, right, recognize)
+        if interval is None:
+            continue
+        start, end = interval
+        repaired.extend(words[previous:first])
+        repaired.append({"word": text, "start": start, "end": end, "alignment_method": "verified_phrase_asr"})
+        diagnostics.append({"text": text.strip(), "crop_start": left, "crop_end": right,
+                            "start": start, "end": end, "method": "verified_phrase_asr"})
+        previous = last
+    return repaired + words[previous:], diagnostics

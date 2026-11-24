@@ -32,7 +32,7 @@
 
 ---
 
-**LightDubber** is an open-source video dubbing framework built for **multiple speakers, recurring characters, and changing shots**. It connects who said what to who appears on screen, then translates the conversation, generates dubbed speech, and synchronizes the corresponding faces. Choose to keep the original runtime or adapt eligible segments to the pace of the translated dialogue.
+**LightDubber** is an open-source video dubbing framework built for **multiple speakers, recurring characters, and changing shots**. It connects who said what to who appears on screen, then translates the conversation, generates dubbed speech, and synchronizes the corresponding faces. It fits the translated speech to the original video timeline.
 
 From interviews and dialogue scenes to single-speaker presentations, LightDubber brings translation, voices, lip motion, and timing into one automated workflow. Use local models or connect your own translation and TTS APIs; each stage can be replaced through a shared interface.
 
@@ -44,11 +44,11 @@ From interviews and dialogue scenes to single-speaker presentations, LightDubber
 | **Multiple speakers** | Associate dialogue with on-screen characters using voice, face identity, and visual speaking cues. |
 | **Across shot changes** | Match recurring faces across shots and plan lip-sync edits within each shot's boundaries. |
 | **Contextual translation** | Translate into 10 target languages using surrounding dialogue and speaker history as context, with automatic source-language detection. |
-| **Voice cloning & lip sync** | Use each speaker's reference audio for local voice cloning, then drive the matched face with the translated speech through LightX2V. |
+| **Voice cloning & lip sync** | Clone each speaker's voice with local Qwen3-TTS or Fish Audio S2 Pro through LightX2V Studio, then drive the matched face with the dubbed speech. |
 | **Duration-aware dialogue** | Write concise translations, measure synthesized speech, and use available pauses to fit the original timeline. |
 | **Background ambience** | Separate dialogue from background audio, then remix the new voices with the source music and ambient sound. |
 | **Local models or APIs** | Choose local inference or translation/TTS APIs independently, and replace individual models without rewriting the workflow. |
-| **Web UI & CLI** | Upload videos, queue jobs, preview results, or automate the same workflow from the command line. |
+| **Web UI, Studio & CLI** | Queue videos in the one-click UI, correct intermediate results on the Studio canvas, or run the pipeline from the command line. |
 
 **Languages:** Chinese · English · Japanese · Korean · German · French · Russian · Portuguese · Spanish · Italian
 
@@ -97,73 +97,35 @@ https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e
 <details>
 <summary>Timing modes and voice options</summary>
 
-The pipeline keeps the original timeline and uses nearby pauses where the dialogue allows it. It checks revised translations for meaning and bounds speech speed. If a line still exceeds its window, the job reports the timing conflict for review.
+Local and API models share timing and retry rules. Each line can use up to three translation versions and three measured TTS takes per version. The pipeline accepts the first take that meets the timing target. If the remaining take is too long, it speeds it up to fit. If it is too short, the remaining interval stays silent.
 
-Local Qwen3-TTS supports voice cloning when suitable speaker references are available; API TTS uses the provider's preset voices. Dialogue without a reliable visible face is dubbed without a mouth edit.
+LightX2V Studio reuses the same cloned voice across a speaker's lines. OpenAI-compatible TTS uses a configured preset voice. Dialogue without a reliable visible face is dubbed without a mouth edit.
 
 </details>
 
 <a id="quick-start"></a>
 ## Quick start
 
-Requires **Linux, CUDA GPUs, FFmpeg, `curl`, `unzip`, and `uv`**. The example below uses local translation and TTS. **Translation can also use DeepSeek, OpenAI GPT, or another OpenAI-compatible API**—no local LightLLM/vLLM environment, Qwen3.5 weights, or translation GPU is needed. See [API setup and examples](docs/installation.md#api-backends).
-
-### 1. Install
+Clone the repository and follow the environment and weight setup for your backend. [Installation](docs/installation.md#setup)
 
 ```bash
 git clone https://github.com/ModelTC/LightDubber.git
 cd LightDubber
-bash scripts/install.sh --translation lightllm
 ```
 
-The installer prepares the pipeline and local TTS environments; `--translation lightllm` also installs the local translation server. Local Qwen3-TTS currently uses a separate Python environment because its Transformers dependency differs from the pipeline's. You do not need to manage that environment manually. API TTS can skip it with `--tts api`.
+| Choose a service | Launch command | Open in your browser |
+| --- | --- | --- |
+| Automatic dubbing with local LightLLM and Qwen3-TTS | `bash scripts/serve.sh local` | `http://127.0.0.1:18320/` |
+| Automatic dubbing with TokenHub translation and LightX2V Studio voice cloning | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
+| LightDubber Studio to edit timestamps, scripts, voices, and face assignments on a node canvas | `bash scripts/serve.sh studio` | `http://127.0.0.1:18321/studio` |
 
-Lip-sync requires a [LightX2V](https://github.com/ModelTC/LightX2V) installation with native TBDub support. Follow the [model-service setup](docs/installation.md#model-services) before launching jobs.
+The launcher starts the local model services required by the selected mode. For API mode, set your TokenHub model ID before launch and enter the keys at the prompt. [API setup](docs/installation.md#api)
 
-### 2. Download and configure
-
-```bash
-export MODEL_DIR=/path/to/models/video_dubbing
-PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/download_models.sh all
-.venv/bin/python scripts/configure.py --models "$MODEL_DIR" --output config.local.json
-```
-
-[config.example.json](config.example.json) lists model paths and backend options. The generated local configuration is ignored by Git. See [model downloads](docs/installation.md#model-downloads) for individual components and download sources.
-
-### 3. Start the model services
-
-Start [LightLLM and LightX2V](docs/installation.md#model-services) in separate terminals. The documented example uses GPU 0 for translation, GPU 1 for lip-sync, and GPUs 2–3 for pipeline workers. Configure the GPU IDs and model paths for your machine.
-
-| Service | Default address |
-| :-- | :-- |
-| Translation · LightLLM | `http://127.0.0.1:18440/v1` |
-| Lip-sync · LightX2V | `http://127.0.0.1:18441` |
-
-### 4. Translate a video
-
-Start the web UI after the model services are ready:
-
-```bash
-DUB_GPUS=2,3 DUB_CONFIG="$PWD/config.local.json" \
-  DUB_DATA_DIR="$PWD/outputs/web" bash scripts/serve.sh
-```
-
-Open **http://127.0.0.1:18320**, wait for worker model loading, then upload a video and choose the target language. Use `DUB_GPUS=2` for a single pipeline worker.
-
-Or run the CLI on an idle pipeline GPU:
-
-```bash
-.venv/bin/python main.py \
-  --config config.local.json --gpu 2 \
-  --source input.mp4 --target-language en \
-  --output outputs/example_en
-```
-
-See [usage options](docs/installation.md#usage-options) for uploads, public access, and resuming jobs.
+The Studio editor uses local models by default and accepts `--backend api` for hosted translation and speech. Add `--public` to share the web UI. [GPU allocation, service logs, and shutdown](docs/installation.md#operations) · [Studio editor guide (Chinese)](docs/studio.md)
 
 ## Results and development
 
-Each job writes `final.mp4`, `source.txt`, `translated.txt`, `report.json`, and execution logs. The report includes separate translation and TTS timings. Web jobs are saved under `$DUB_DATA_DIR/jobs/<id>/`.
+One-click jobs store the finished video (`final.mp4`), transcripts (`source.txt`, `translated.txt`), and `report.json` in the job's `output/` directory. The report records translation and TTS time separately. [Job and stage log locations](docs/installation.md#logs)
 
 <details>
 <summary>Code layout and stage interfaces</summary>
@@ -179,13 +141,15 @@ stages/
   speech/                Translation and voice synthesis
   lipsync/               Crop planning and LightX2V requests
   postprocess/           Mix, composite, export
-web/                     Uploads, job queue, result viewer
+workflow/                Typed nodes, graph execution, and reusable results
+studio/                  Editor API, workflow storage, and run queue
+web/                     Uploads, job queue, result viewer, and static UI
 scripts/                 Installation, downloads, service launchers
 ```
 
 The CLI and web workers share `Pipeline`. Model stages expose `run_stage(...)` in `run.py`, model/service adapters in `model.py`, and helpers in `utils.py`. Export stages keep focused audio and video modules. `runtime/paths.py` owns job artifact paths. S3FD, LoCoNet, and SAM-Audio inference code lives with the stages that use it.
 
-TTS reuses audio for identical requests and stops shortening retries that no longer improve timing. Face detection caches fixed-shape prior boxes and overlaps frame encoding with detection. CPU regression tests cover caching, stage dispatch, and resume:
+TTS reuses audio for identical requests. Face detection caches fixed-shape prior boxes and overlaps frame encoding with detection. CPU regression tests cover caching, stage dispatch, and resume:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

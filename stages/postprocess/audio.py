@@ -79,8 +79,9 @@ def restore_nonlinguistic_audio(background, original, target, utterances, rate=S
     protected = []
     for row in utterances:
         if row.get("human_speech", True):
-            protected.extend((sample_interval(row["source_interval"], samples, rate),
-                              sample_interval(row, samples, rate)))
+            protected.append(sample_interval(row["source_interval"], samples, rate))
+            if row.get("requires_translation") is not False:
+                protected.append(sample_interval(row, samples, rate))
     mask = np.zeros(samples, dtype=np.float32)
     restored, skipped = [], []
     for row in utterances:
@@ -106,6 +107,38 @@ def restore_nonlinguistic_audio(background, original, target, utterances, rate=S
     return retained.astype(np.float32), {"restored_original_ids": restored,
                                          "skipped_original_ids": skipped,
                                          "original_restore_fade_seconds": fade_seconds}
+
+
+def mixed_language_mask(target, preserved, protected, rate, fade_seconds):
+    """Keep the original outside translated source/target windows."""
+    mask = np.ones(len(target), dtype=np.float32)
+    fade = max(0, round(fade_seconds * rate))
+    for first, last in protected:
+        mask[first:last] = 0.
+        left, right = max(0, first - fade), min(len(target), last + fade)
+        if left < first:
+            ramp = np.sin(np.linspace(0., np.pi / 2, first - left, endpoint=False)) ** 2
+            mask[left:first] = np.minimum(mask[left:first], ramp[::-1])
+        if last < right:
+            ramp = np.sin(np.linspace(0., np.pi / 2, right - last, endpoint=False)) ** 2
+            mask[last:right] = np.minimum(mask[last:right], ramp)
+
+    audible_target = np.any(np.abs(target) > 1e-4, axis=1)
+    mask[audible_target] = 0.
+    unsafe = []
+    for row in preserved:
+        try:
+            first, last = sample_interval(row["source_interval"], len(target), rate)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            unsafe.append({"id": row["id"], "reason": "invalid_source_interval"})
+            continue
+        if any(overlaps((first, last), span) for span in protected):
+            unsafe.append({"id": row["id"], "reason": "overlaps_translated_dialogue"})
+        elif audible_target[first:last].any():
+            unsafe.append({"id": row["id"], "reason": "overlaps_target_waveform"})
+        else:
+            mask[first:last] = 1.
+    return mask, unsafe
 
 
 def save_mix(source_video, target, background, speech, output, duration, metadata, background_path=None, prepared_mix=None):
@@ -149,16 +182,21 @@ def save_mix(source_video, target, background, speech, output, duration, metadat
 
 
 def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seconds=.04):
-    """Use the SAM residual throughout; never silently restore untranslated dialogue."""
+    """Mix translations over the SAM residual and explicitly retained target-language speech."""
     source = json.loads(Path(source_manifest).read_text())
     dialogue = json.loads(Path(dialogue_path).read_text())
     if dialogue["audio_policy"] != "complete_dialogue":
         raise ValueError("Only complete_dialogue mixing is supported")
     if abs(source["duration"] - duration) > 1 / SAMPLE_RATE or abs(dialogue["duration"] - duration) > 1 / SAMPLE_RATE:
         raise ValueError("Source and dialogue must share the requested video duration")
+    utterances = dialogue["utterances"]
+    human = [row for row in utterances if row.get("human_speech", True)]
+    preserved = [row for row in human if row.get("requires_translation") is False]
+    translated = [row for row in human if row.get("requires_translation") is not False]
     request = {"source_manifest": str(Path(source_manifest).resolve()), "source_manifest_sha256": file_hash(source_manifest),
                "dialogue": str(Path(dialogue_path).resolve()), "dialogue_sha256": file_hash(dialogue_path),
-               "duration": duration, "fade_seconds": fade_seconds, "audio_policy": "complete_dialogue", "recipe": 5}
+               "duration": duration, "fade_seconds": fade_seconds, "audio_policy": "complete_dialogue",
+               "recipe": 7 if preserved else 5}
     output, _, completed = resume_output(output_dir, "audio_mix.json", duration, request,
                                          ("preserved_original_48k.wav", "target_speech_48k.wav",
                                           "mixed_48k.wav", "target_speech_16k.wav"))
@@ -168,8 +206,10 @@ def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seco
                 raise FileNotFoundError(completed[key])
         print(output / "audio_mix.json")
         return completed
-    human = [row for row in dialogue["utterances"] if row.get("human_speech", True)]
-    missing = [row["id"] for row in human if row["status"] != "translated" or not row.get("target_text", "").strip()]
+    missing = [row["id"] for row in translated
+               if row["status"] != "translated" or not (row.get("target_text") or "").strip()]
+    missing.extend(row["id"] for row in preserved if row["status"] != "preserve_original"
+                   or row.get("reason") != "source_already_in_target_language")
     if missing:
         write_json(output / "incomplete.json", {"status": "incomplete", "audio_policy": "complete_dialogue",
                                                "stage": "audio_mix", "missing_dialogue_ids": missing})
@@ -180,33 +220,55 @@ def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seco
     speech = read_stereo(target)
     if len(original) != round(duration * SAMPLE_RATE) or retained.shape != original.shape or speech.shape != original.shape:
         raise ValueError("Original, background and translated speech must share the video sample grid")
-    for row in human:
-        sample_interval(row["source_interval"], len(original), SAMPLE_RATE)
-        sample_interval(row, len(original), SAMPLE_RATE)
-    retained, restoration = restore_nonlinguistic_audio(retained, original, speech,
-                                                        dialogue["utterances"], fade_seconds=fade_seconds)
-    retained, balance = balance_background(retained, speech)
+    protected = [sample_interval(interval, len(original), SAMPLE_RATE)
+                 for row in translated for interval in (row["source_interval"], row)]
+    if preserved:
+        mask, unsafe = mixed_language_mask(speech, preserved, protected, SAMPLE_RATE, fade_seconds)
+        if unsafe:
+            write_json(output / "incomplete.json", {"status": "incomplete", "audio_policy": "complete_dialogue",
+                                                   "stage": "audio_mix", "unsafe_preserved_dialogue": unsafe})
+            ids = ", ".join(row["id"] for row in unsafe)
+            raise RuntimeError(f"Cannot safely preserve original target-language dialogue: {ids}")
+    retained, restoration = restore_nonlinguistic_audio(retained, original, speech, utterances,
+                                                        fade_seconds=fade_seconds)
+    if preserved:
+        retained = retained * (1 - mask[:, None]) + original * mask[:, None]
+        balance = {"policy": "keep_mixed_language_background_level", "min_gain_db": 0.}
+    else:
+        retained, balance = balance_background(retained, speech)
     mixed, gain = mix_components(retained, speech)
     retained_path = output / "preserved_original_48k.wav"
     write_audio(retained_path, retained, "FLOAT")
-    background_method = "sam_predicted_residual_full_timeline"
+    background_method = ("original_mix_outside_translations_sam_residual_inside" if preserved
+                         else "sam_predicted_residual_full_timeline")
     if restoration["restored_original_ids"]:
         background_method += "_with_nonlinguistic_restoration"
     metadata = {"source_manifest": str(Path(source_manifest).resolve()), "dialogue": str(Path(dialogue_path).resolve()),
                 "source_separation": source["metadata"], "source_mix_method": "decoded_original_mix",
                 "source_background_method": background_method, "target_speech_method": "accepted_tts_only_no_target_separation",
-                "accepted_replacement_ids": [row["id"] for row in human],
-                "skipped_replacements": [{"id": row["id"], "reason": row.get("reason", "non_linguistic_audio")}
-                                        for row in dialogue["utterances"] if not row.get("human_speech", True)],
+                "accepted_replacement_ids": [row["id"] for row in translated],
+                "preserved_target_language_ids": [row["id"] for row in preserved],
+                "skipped_replacements": [
+                    {"id": row["id"], "reason": row.get("reason", "non_linguistic_audio")}
+                    for row in utterances
+                    if not row.get("human_speech", True) or row.get("requires_translation") is False
+                ],
                 "audio_policy": "complete_dialogue", "audio_complete": True, "mix_gain": gain,
-                "source_mask_fade_seconds": 0., "target_speech_gain": gain["global_gain"],
+                "source_mask_fade_seconds": fade_seconds if preserved else 0.,
+                "target_speech_gain": gain["global_gain"],
                 "background_balance": balance, **restoration,
                 "limitations": [
                     "SAM residual may retain faint original speech or alter other sounds.",
-                    "Loud background is smoothly attenuated below translated dialogue; non-linguistic events are restored only outside dialogue.",
-                    "Every recognized human line must have translated audio; failed lines never silently restore original dialogue."]}
-    return save_mix(source["source_video"], target, retained, speech, output, duration, metadata, retained_path,
-                    prepared_mix=(mixed, gain))
+                    "The original mix and separated background are crossfaded at the translated windows." if preserved
+                    else "Loud background is smoothly attenuated below translated dialogue.",
+                    "Non-linguistic events are restored only outside dialogue.",
+                    "Recognized dialogue is translated or deliberately retained because it is already in the target language."]}
+    if preserved:
+        metadata["original_preservation_mode"] = "outside_translated_dialogue"
+    result = save_mix(source["source_video"], target, retained, speech, output, duration, metadata, retained_path,
+                      prepared_mix=(mixed, gain))
+    (output / "incomplete.json").unlink(missing_ok=True)
+    return result
 
 
 def run_stage(*, source_manifest, dialogue, output_dir, duration, speech_fade_seconds=.04):

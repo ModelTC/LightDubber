@@ -3,22 +3,26 @@
 import hashlib
 import json
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 import soundfile as sf
 
 from runtime.utils import write_json
 
+_TIMING_LOCK = Lock()
+
 
 def record_timing(output, operation, seconds, utterances):
     """Accumulate caller wall time, including failed attempts and worker I/O."""
-    path = output / "timings.json"
-    timings = json.loads(path.read_text()) if path.exists() else {}
-    total = timings.setdefault(operation, {"seconds": 0., "calls": 0, "utterances": 0})
-    total["seconds"] += seconds
-    total["calls"] += 1
-    total["utterances"] += utterances
-    write_json(path, timings)
+    with _TIMING_LOCK:
+        path = output / "timings.json"
+        timings = json.loads(path.read_text()) if path.exists() else {}
+        total = timings.setdefault(operation, {"seconds": 0., "calls": 0, "utterances": 0})
+        total["seconds"] += seconds
+        total["calls"] += 1
+        total["utterances"] += utterances
+        write_json(path, timings)
 
 
 def summarize_timings(output):
@@ -26,14 +30,25 @@ def summarize_timings(output):
     directories = [(output, {"round": 0})]
     directories.extend((directory, {"round": int(directory.name.rsplit("_", 1)[1])})
                        for directory in sorted(output.glob("shortening_round_*")))
+    directories.extend((directory, {"phase": "duration_correction", "round": int(directory.name.rsplit("_", 1)[1])})
+                       for directory in sorted(output.glob("duration_correction_round_*")))
     directories.append((output / "short_utterance_resample", {"phase": "short_utterance_resample"}))
+    review = output / "translation_review"
+    directories.append((review, {"phase": "whole_dialogue_review"}))
+    for base, phase in ((output, "duration_fit"), (review, "reviewed_speech")):
+        for directory in sorted(base.glob("duration_round_*")):
+            version = int(directory.name.rsplit("_", 1)[1])
+            directories.append((directory, {"phase": phase, "version": version}))
+            directories.extend((take, {"phase": phase, "version": version,
+                                       "take": int(take.name.rsplit("_", 1)[1])})
+                               for take in sorted(directory.glob("take_*")))
     for directory, identity in directories:
         path = directory / "timings.json"
         if path.exists():
             rounds.append({**identity, **json.loads(path.read_text())})
     if not rounds:
         return None
-    result = {"measurement": "client_wall_time", "rounds": rounds,
+    result = {"measurement": "accumulated_request_latency", "rounds": rounds,
               "translation_seconds": 0., "translation_requests": 0,
               "tts_seconds": 0., "tts_batches": 0, "tts_requested_utterances": 0, "tts_cache_hits": 0}
     for row in rounds:

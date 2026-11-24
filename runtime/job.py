@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -42,7 +43,7 @@ class Job:
         self.paths.logs.mkdir(exist_ok=True)
         self.source, self.output = source, output
         self.state, self.state_path = state, state_path
-        self.logs, self.config = self.paths.logs, config
+        self.config = config
         self.resume = args.resume
         self.execute = execute or execute_stage
 
@@ -69,13 +70,25 @@ class Job:
                 raise FileNotFoundError(f"Completed stage lost its output: {expected}")
             print(f"Retaining {name}", flush=True)
             return
-        state.update(status="running", stage=name)
+        log = self.paths.stage_log(name)
+        state.update(status="running", stage=name, stage_log=str(log.relative_to(self.output)))
         write_json(state_path, state)
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(self.config["gpu"]) if gpu else "",
                "OMP_NUM_THREADS": "8", "OPENBLAS_NUM_THREADS": "8", "TOKENIZERS_PARALLELISM": "false"}
-        log = self.logs / f"{name}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
         print(f"Running {name}: {log}", flush=True)
-        self.execute(python, call, log, env)
+        try:
+            self.execute(python, call, log, env)
+        except subprocess.CalledProcessError as error:
+            summary = f"Stage {name} exited with status {error.returncode}."
+            if isinstance(error.stderr, str):
+                status = re.search(r"returned HTTP ([45][0-9]{2})\b|^([45][0-9]{2}) (?:Client|Server) Error:",
+                                   error.stderr)
+                if status:
+                    summary += f" Upstream HTTP status {status[1] or status[2]}."
+            with log.open("a") as stream:
+                print(summary, file=stream)
+            raise RuntimeError(f"{summary} See {log}") from error
         if not expected.is_file():
             raise RuntimeError(f"Stage did not create its output: {expected}")
         state["completed"].append(name)

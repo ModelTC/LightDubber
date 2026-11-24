@@ -415,17 +415,17 @@ def crop_and_resize_frames(raw_video, bbox_list):
     return ref_video
 
 
-def fill_short_gaps(landmarks, max_gap_frames):
-    """Interpolate short gaps; reject long or entirely missing face tracks."""
+def interpolate_landmarks(landmarks, max_gap_frames):
+    """Return a dense landmark track when each gap is within the interpolation limit."""
     valid = np.array([points is not None for points in landmarks], dtype=bool)
     indices = np.flatnonzero(valid)
     if not len(indices):
-        raise RuntimeError("MediaPipe detected no face in the video.")
+        return None
     missing = np.flatnonzero(~valid)
     if len(missing):
         groups = np.split(missing, np.flatnonzero(np.diff(missing) != 1) + 1)
         if max(map(len, groups)) > max_gap_frames:
-            raise RuntimeError(f"MediaPipe face track has a gap longer than {max_gap_frames} frames.")
+            return None
     points = np.stack([landmarks[index] for index in indices])
     result = np.empty((len(landmarks), *points.shape[1:]), dtype=np.float32)
     for point in range(points.shape[1]):

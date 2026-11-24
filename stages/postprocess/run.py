@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-COMPOSITION_POLICY = "continuous_track_roi_blend_v5"
+from stages.postprocess import COMPOSITION_POLICY
 
 
 def speech_windows(job, fps, join_gap=0):
@@ -35,22 +35,11 @@ def speech_windows(job, fps, join_gap=0):
 def temporal_weight(job, frame, fps, seconds):
     if seconds < 0:
         raise ValueError("Transition seconds cannot be negative")
+    if not job["edit_start_frame"] <= frame < job["edit_end_frame"]:
+        return 0.0
     transition = round(seconds * fps)
-    if job.get("temporal_policy") == "continuous_visible_track_v1":
-        start, end = job["edit_start_frame"], job["edit_end_frame"]
-        if not start <= frame < end:
-            return 0.0
-        if not transition:
-            return 1.0
-        # Only fade at a track/protected-dialogue boundary, never at every
-        # utterance. Keep fades wholly inside the supported visible interval.
-        width = min(transition, max(1, (end - start) // 4))
-        onset = (1.0 if job["edit_starts_at_shot_cut"] else
-                 math.sin(math.pi / 2 * min(1.0, (frame - start + .5) / width)) ** 2)
-        offset = (1.0 if job["edit_ends_at_shot_cut"] else
-                  math.sin(math.pi / 2 * min(1.0, (end - frame - .5) / width)) ** 2)
-        return min(onset, offset)
-    # Conflicting or oversized tracks use bounded speech windows instead.
+    # A continuous inference window supplies context, not permission to alter a
+    # listener during silence. Blend only the union of original and dubbed speech.
     for start, end in speech_windows(job, fps, join_gap=transition):
         if not transition:
             if start <= frame < end:

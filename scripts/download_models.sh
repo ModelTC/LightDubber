@@ -5,9 +5,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$ROOT"
 MODEL_DIR=${MODEL_DIR:-$ROOT/models}
-CONFIG_JSON=${CONFIG_JSON:-$ROOT/config.local.json}
-[[ -f "$CONFIG_JSON" ]] || CONFIG_JSON=$ROOT/config.example.json
-PYTHON_BIN=${PYTHON_BIN:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["python"])' "$CONFIG_JSON")}
+PYTHON_BIN=${DUB_PYTHON:-$ROOT/.venv/bin/python}
 PYTHON_BIN=$(command -v "$PYTHON_BIN")
 export PATH="$(dirname -- "$PYTHON_BIN"):$PATH"
 MODE=${1:-all}

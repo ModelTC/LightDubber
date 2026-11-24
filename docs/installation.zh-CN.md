@@ -1,245 +1,209 @@
-# 安装与配置
+# 安装和启动 LightDubber
 
-[← README](../README.zh-CN.md) · [English](installation.md)
+[项目首页](../README.zh-CN.md) · [English](installation.md)
 
-本文介绍本地模型服务、API 后端和部署选项。除特别说明外，所有命令都在 LightDubber 仓库根目录运行。
+| 我要做什么 | 启动模式 | 浏览器地址 |
+| --- | --- | --- |
+| 上传视频，用本地模型自动翻译、配音 | [本地一键网页](#local) | `http://127.0.0.1:18320/` |
+| 上传视频，调用 TokenHub 翻译、LightX2V Studio 克隆音色和配音 | [API 一键网页](#api) | `http://127.0.0.1:18320/` |
+| 查看中间结果，手动改台词、时间和人脸，再局部重跑 | [Studio 节点画布](#studio) | `http://127.0.0.1:18321/studio` |
 
-## 环境安装
+本地和 API 模式使用同一个一键网页。Studio 指 LightDubber 的节点编辑器，可选择任一种模型配置。LightX2V Studio 是提供 Fish S2 Pro 克隆和语音合成的云服务。
 
-需要 Linux、CUDA GPU、FFmpeg、`curl`、`unzip` 和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)。
+<a id="setup"></a>
+
+## 首次安装
+
+在装有 CUDA GPU、FFmpeg（含 `ffprobe`）、`curl`、`unzip` 和 `uv` 的 Linux 机器上，从 LightDubber 仓库根目录执行。已经安装依赖、下载权重的机器可直接使用下面的环境变量和启动命令。
+
+先指定模型、口型服务环境和数据盘。将示例中的 `/path/to/...` 换成实际路径。LightX2V 需安装支持 TBDub 的版本，其 Python 环境需要 `scikit-image`。TBDub 通过绝对路径读取视频裁剪和音频，LightDubber 与 LightX2V 进程都需要能访问这些路径。[LightX2V 安装说明](https://github.com/ModelTC/LightX2V)
 
 ```bash
-# 主管线 + 本地 Qwen3-TTS
-bash scripts/install.sh
+export MODEL_DIR="$PWD/models"
+export LIGHTX2V_PATH="/path/to/LightX2V"
+export TBDUB_PYTHON="/path/to/lightx2v-env/bin/python"
+export DUB_RUN_ROOT="$PWD/outputs"
+```
 
-# 同时安装本地 LightLLM 翻译服务
+按使用的模型选择一组安装命令。Studio 同样按其翻译和 TTS 所用的模型安装。若使用已有权重，`MODEL_DIR` 指向包含 `tbdub/`、`loconet/` 等目录的上一级。
+
+**本地翻译和配音**。安装器准备主环境、LightLLM 和 Qwen3-TTS 所需的各自环境。
+
+```bash
 bash scripts/install.sh --translation lightllm
+bash scripts/download_models.sh all
+```
 
-# 使用外部 TTS API，不安装本地 TTS 环境
+**API 翻译和配音**。本机仍运行识别、对齐、说话人和人脸分析、音频分离及口型编辑。下载这三个模型组即可。
+
+```bash
 bash scripts/install.sh --tts api
+for group in core recognition sam-audio; do
+  bash scripts/download_models.sh "$group"
+done
 ```
 
-按部署方式选择一条命令。只将 TTS 放在远端时，可以组合 `--tts api --translation lightllm`。
+使用现有 Python 环境时可以设置 `DUB_PYTHON`（主环境）、`LIGHTLLM_PYTHON`（本地翻译）、`TTS_PYTHON`（本地配音）。模型下载器也使用 `DUB_PYTHON`。权重下载来源见 [SOURCES.json](../SOURCES.json)。
 
-| 环境 | 用途 | 何时安装 |
-| :-- | :-- | :-- |
-| `.venv` | 识别、分离、视觉绑定、管线和网页 | 始终安装 |
-| `.venv-tts` | 本地 Qwen3-TTS | 默认安装，或指定 `--tts local` |
-| `.venv-lightllm` | 本地翻译服务 | 指定 `--translation lightllm` |
-| 现有 LightX2V 环境 | TBDub 口型编辑服务 | 单独准备 |
+<a id="local"></a>
 
-**TTS 必须独立环境吗？** 当前的本地 Qwen3-TTS 需要：0.1.1 版本依赖 Transformers 4.57.3，而主管线的 ASR、对齐和说话人分离模型使用更新的 Transformers 接口。使用主管线版本导入 Qwen3-TTS 时，`check_model_inputs` 装饰器因缺少 `func` 参数报错；反过来降到 4.57.3，则无法识别 ASR、对齐和说话人分离的模型类型。安装脚本自动处理环境隔离，管线通过配置好的解释器在 worker 所用 GPU 上启动 TTS，无需手动激活或切换环境。使用 API TTS 不需要本地 TTS 环境。
+## 1. 启动本地一键网页
 
-主管线安装脚本还会链接媒体解码所需的 FFmpeg 库。LightLLM 的 GPU 和共享内存要求见[官方安装文档](https://lightllm-en.readthedocs.io/en/latest/getting_started/installation.html)。
-
-<a id="model-downloads"></a>
-## 模型下载
+以下示例使用 GPU 0 运行 LightLLM 上的 Qwen3.5-9B，GPU 1 运行 TBDub，GPU 2 运行视频任务。普通网页把 GPU 2 加入共享模型池，Qwen3-TTS 默认按最多四句微批调用。根据机器的空闲卡号修改分配。
 
 ```bash
-export MODEL_DIR=/path/to/models/video_dubbing
-PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/download_models.sh all
+TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh local
 ```
 
-需要鉴权的模型可通过 `.venv/bin/hf auth login` 登录。SAM-Audio Large-TV 默认从 ModelScope 下载；设置 `SAM_AUDIO_DOWNLOAD_SOURCE=hf` 可改用 Hugging Face。
+启动器生成配置、启动模型服务，等待网页 worker 预热完成后打印入口。在浏览器打开 `http://127.0.0.1:18320/`，上传视频、选择目标语言并提交。
 
-| 组件组 | 模型 |
-| :-- | :-- |
-| `core` | TBDub Student、Wan VAE、HuBERT、人脸检测/几何/身份模型、LoCoNet |
-| `recognition` | Qwen3-ASR、Qwen3-ForcedAligner、Nemotron 说话人分离 |
-| `speech` | 识别模型和 Qwen3-TTS |
-| `loconet` | UniTalk-LoCoNet 活跃说话人权重 |
-| `sam-audio` | SAM-Audio Large-TV 及文本编码器 |
-| `qwen35-translation` | Qwen3.5-9B |
-| `all` | 上述全部模型 |
+<details>
+<summary>复用已分别启动的模型服务，包括跨容器部署</summary>
 
-将 `all` 替换为组件名即可单独下载。翻译和 TTS 都使用 API 时，只需下载 `core`、`recognition` 和 `sam-audio`，不需要本地翻译和 TTS 权重。
+示例使用共享宿主机网络或共享网络命名空间的容器。每个终端都从 LightDubber 仓库根目录执行，并按「首次安装」设置该容器中的模型路径。网页与 TBDub 容器需将中间视频和音频挂载到相同绝对路径。已有模型服务时，直接从第 3 步开始。
 
-生成本地配置：
+**第 1 步 · 翻译容器。** 设置 `MODEL_DIR`，将 `LIGHTLLM_PYTHON` 指向该容器的 LightLLM 环境。
 
 ```bash
-.venv/bin/python scripts/configure.py \
-  --models "$MODEL_DIR" --output config.local.json
-```
-
-模板是 [config.example.json](../config.example.json)。生成的文件包含本地绝对路径，不会被 Git 跟踪。复用已有 TTS 环境时，可指定 `--tts-python /path/to/python`；需要覆盖已有配置时才使用 `--force`。
-
-<a id="model-services"></a>
-## 模型服务
-
-本地部署使用独立的翻译和口型编辑服务。先在不同终端启动这两个服务，再启动网页或 CLI。每个终端的 `MODEL_DIR` 应指向同一模型目录。
-
-| GPU 分配示例 | 进程 |
-| :-- | :-- |
-| 0 | LightLLM 翻译 |
-| 1 | LightX2V 口型编辑 |
-| 2、3 | LightDubber 管线 worker；本地 TTS 与对应 worker 共用 GPU |
-
-上述卡号用于说明进程分配，请根据模型、显存和所需并发量调整。
-
-### 翻译 · LightLLM
-
-使用 `--translation lightllm` 安装完成后：
-
-```bash
-GPU_ID=0 MODEL_PATH="$MODEL_DIR/Qwen3.5-9B" \
+GPU_ID=0 PORT=18440 MODEL_PATH="$MODEL_DIR/Qwen3.5-9B" MODEL_NAME=qwen35-dubbing \
+  LIGHTLLM_PYTHON="${LIGHTLLM_PYTHON:-$PWD/.venv-lightllm/bin/python}" \
   bash scripts/serve_translation.sh
 ```
 
-脚本使用 `.venv-lightllm/bin/python`；可通过 `LIGHTLLM_PYTHON` 指定已有安装。默认 `translation_backend` 是 LightLLM，模型服务名为 `qwen35-dubbing`，地址为 `http://127.0.0.1:18440/v1`。服务脚本读取 `config.local.json`，也可用 `DUB_CONFIG` 指定配置。
-
-<details>
-<summary>可选：本地 vLLM</summary>
+**第 2 步 · 口型容器。** 在当前终端导出 `MODEL_DIR`、`LIGHTX2V_PATH` 和 `TBDUB_PYTHON`，启动 TBDub。
 
 ```bash
-uv venv --python 3.11 .venv-vllm
-uv pip install --python .venv-vllm/bin/python vllm==0.23.0
-```
-
-在 `config.local.json` 中将 `translation_backend` 设为 `vllm`，再启动：
-
-```bash
-GPU_ID=0 MODEL_PATH="$MODEL_DIR/Qwen3.5-9B" \
-  VLLM_BIN="$PWD/.venv-vllm/bin/vllm" bash scripts/serve_translation.sh
-```
-
-`TRANSLATION_BACKEND` 只覆盖服务启动脚本，适合临时测试。正式切换时应修改配置，让服务、管线和网页使用相同后端。
-
-</details>
-
-### 口型编辑 · LightX2V
-
-按 [LightX2V](https://github.com/ModelTC/LightX2V) 仓库说明安装支持原生 TBDub 的版本；其 Python 环境还需要 `scikit-image` 进行颜色校正。然后启动：
-
-```bash
-GPU_ID=1 LIGHTX2V_PATH=/path/to/LightX2V \
-  PYTHON_BIN=/path/to/lightx2v-env/bin/python \
-  MODEL_PATH="$MODEL_DIR/tbdub" \
-  CONFIG_PATH="$PWD/configs/tbdub_server.json" \
+GPU_ID=1 PORT=18441 METRIC_PORT=18442 MODEL_PATH="$MODEL_DIR/tbdub" \
+  PYTHON_BIN="$TBDUB_PYTHON" CONFIG_PATH="$PWD/configs/tbdub_server.json" \
   bash scripts/serve_lipsync.sh
 ```
 
-默认地址为 `http://127.0.0.1:18441`，对应配置中的 `tbdub_url`。**LightX2V 和 LightDubber 必须能通过相同的绝对路径访问媒体文件**，跨容器部署时也一样。网页调用这些内部服务，不需要把模型端口暴露到公网。
-
-<a id="api-backends"></a>
-## 翻译与 TTS API
-
-翻译和 TTS 可以独立使用 OpenAI 兼容服务。**翻译可直接调用 DeepSeek 或 OpenAI GPT，无需安装 LightLLM/vLLM、下载 Qwen3.5，也不占本地翻译 GPU。** 其他管线阶段和 LightX2V 口型编辑服务仍在本地运行。
-
-| 部署方式 | 安装命令 | 需要下载的模型组 |
-| :-- | :-- | :-- |
-| 翻译 API + 本地声音克隆 | `bash scripts/install.sh` | `core`、`speech`、`sam-audio` |
-| 翻译 API + TTS API | `bash scripts/install.sh --tts api` | `core`、`recognition`、`sam-audio` |
-
-按前文设置 `MODEL_DIR`，再用 `PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/download_models.sh <group>` 分别下载所需组件。随后选择下面一种翻译服务，生成 `config.local.json`。如果已有配置，修改对应字段即可，不需要覆盖整个文件。
-
-### DeepSeek 翻译
-
-以下示例通过 DeepSeek 的 [OpenAI 兼容接口](https://api-docs.deepseek.com/en/) 调用 `deepseek-flash`。在运行 LightDubber 的进程环境中设置 `DEEPSEEK_API_KEY`。
+**第 3 步 · 网页容器。** 在第三个终端检查模型列表包含 `qwen35-dubbing`、TBDub 返回 `ok`。首次生成配置后启动一键网页。
 
 ```bash
-.venv/bin/python scripts/configure.py \
-  --models "$MODEL_DIR" --output config.local.json \
-  --translation-backend openai_compatible \
-  --translation-url https://api.deepseek.com \
-  --translation-model deepseek-flash \
-  --translation-api-key-env DEEPSEEK_API_KEY \
-  --translation-options '{"thinking":{"type":"disabled"},"max_tokens":1024,"temperature":0}'
+curl --noproxy '*' -fsS http://127.0.0.1:18440/v1/models
+curl --noproxy '*' -fsS http://127.0.0.1:18441/health
+
+mkdir -p outputs/attached
+"${DUB_PYTHON:-$PWD/.venv/bin/python}" scripts/configure.py --models "$MODEL_DIR" \
+  --translation-backend lightllm --translation-url http://127.0.0.1:18440/v1 \
+  --translation-model qwen35-dubbing --tts-backend qwen3tts \
+  --tts-python "${TTS_PYTHON:-$PWD/.venv-tts/bin/python}" --output outputs/attached/config.json
+DUB_GPUS=2 bash scripts/serve.sh local --config "$PWD/outputs/attached/config.json"
 ```
 
-### OpenAI GPT 翻译
-
-也可使用 [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。在服务环境中设置 `OPENAI_API_KEY` 后生成配置：
-
-```bash
-.venv/bin/python scripts/configure.py \
-  --models "$MODEL_DIR" --output config.local.json \
-  --translation-backend openai_compatible \
-  --translation-url https://api.openai.com/v1 \
-  --translation-model gpt-5.4-mini \
-  --translation-api-key-env OPENAI_API_KEY \
-  --translation-options '{"reasoning_effort":"none","max_completion_tokens":1024}'
-```
-
-两者均调用 `/chat/completions`。`translation_options` 用于传入不同服务需要的请求参数；客户端不会对所有 API 模型强制使用相同的温度或 token 上限字段。示例关闭推理模式以直接输出译文，可根据服务商调整模型名和参数。
-
-### TTS API
-
-上述示例保留本地 Qwen3-TTS，用参考音频克隆角色声音。如需改用 TTS API，安装时指定 `--tts api`，并将以下参数追加到选定的配置命令：
-
-```bash
-  --tts-backend openai_compatible \
-  --tts-url https://tts.example.com/v1 \
-  --tts-model your-tts-model --tts-voice alloy
-```
-
-已有配置可直接修改 `config.local.json` 中的这些字段：
-
-```json
-{
-  "tts_backend": "openai_compatible",
-  "tts_url": "https://tts.example.com/v1",
-  "tts_model": "your-tts-model",
-  "tts_voice": "alloy",
-  "tts_api_key_env": "LIGHTDUBBER_TTS_API_KEY"
-}
-```
-
-API TTS 使用 `/audio/speech` 接口和 WAV 输出，音色为服务商提供的预设音色，不会克隆源视频中的角色声音；需要声音克隆时保留本地 `qwen3tts`。音色名称以服务商支持的值为准。
-
-密钥通过启动网页或 CLI 的环境变量传入，配置只保存变量名，不保存密钥本身；使用容器时也要将这些变量传入 worker 容器。翻译使用 API 时跳过本地翻译启动脚本，正常启动 LightX2V 和网页或 CLI 即可。
-
-<a id="usage-options"></a>
-## 使用选项
-
-### 网页
-
-```bash
-DUB_GPUS=2,3 DUB_CONFIG="$PWD/config.local.json" \
-  DUB_DATA_DIR="$PWD/outputs/web" bash scripts/serve.sh
-```
-
-worker 模型加载完成后，打开 **http://127.0.0.1:18320**。每张卡运行一个管线 worker，两个 worker 可并发处理两个任务；共享的口型服务对裁剪请求排队。单 worker 设置为 `DUB_GPUS=2`。
-
-上传默认每个文件最大 **1 GB**，请求分块为 **8 MiB**，每 **2 MiB** 保存一次进度。中断后可从服务器已确认的位置续传。最多支持 16 个并发上传，与推理 worker 数无关。启动网页时可通过 `DUB_MAX_UPLOAD_MB`、`DUB_UPLOAD_CHUNK_MB` 和 `DUB_MAX_CONCURRENT_UPLOADS` 调整。
-
-<details>
-<summary>临时公网 HTTPS 入口</summary>
-
-安装 `cloudflared` 后：
-
-```bash
-CLOUDFLARED_BIN=/path/to/cloudflared PORT=18320 bash scripts/public.sh
-```
-
-终端会打印临时 HTTPS 地址，持有链接的人可以使用服务；停止隧道即可取消公网访问。只公开网页端口，翻译和 LightX2V 服务保持本地访问。
+如要只开画布，执行 `DUB_GPUS=2 bash scripts/serve.sh studio --config "$PWD/outputs/attached/config.json"`。同时打开两个网页时，分别指定空闲的任务 GPU。翻译和口型服务的日志显示在各自的终端，每个服务都可在其启动终端按 `Ctrl+C` 停止。
 
 </details>
 
-### 命令行
+<a id="api"></a>
 
-使用空闲的管线 GPU，不要与正在运行的网页 worker 重复占用：
+## 2. 启动 API 一键网页
 
 ```bash
-.venv/bin/python main.py \
-  --config config.local.json --gpu 2 \
-  --source input.mp4 --target-language en \
-  --output outputs/example_en
+export TRANSLATION_MODEL="deepseek-v4-1-flash-261017/huoshan_L/huoshan"
+TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 ```
 
-| 参数 | 行为 |
-| :-- | :-- |
-| `--target-language en` | 必填目标语言：`zh/en/ja/ko/de/fr/ru/pt/es/it` |
-| `--source-language zh` | 手动指定源语言，覆盖自动识别 |
-| `--duration-mode fixed` | 保持视频时长，将译音适配到原时窗 |
-| `--resume` | 续跑同一个请求；更改输入或配置后应使用新的输出目录 |
+在终端提示时分别输入 `TOKENHUB_API_KEY` 和 `LIGHTX2V_API_KEY`，输入时无回显。在非交互式部署中，通过服务进程的环境注入这两个变量。TokenHub 接收原文和翻译上下文，LightX2V Studio 接收说话人的参考音频和译文。说话人分析、对白分离、口型计算和混音留在本机。服务就绪后打开 `http://127.0.0.1:18320/`。
 
-### 输出与日志
+启动前须设置 `TRANSLATION_MODEL`。示例为带渠道后缀的模型 ID，请换成你的 TokenHub 账号有权使用的完整名称。下列命令会实际翻译一句话，验证密钥与模型。
 
-| 文件 | 内容 |
-| :-- | :-- |
-| `final.mp4` | 最终视频 |
-| `source.txt` / `translated.txt` | 识别的对白与译文 |
-| `report.json` | 音频替换、口型处理结果，翻译与 TTS 分项耗时 |
-| `run.json` / `logs/` | 管线进度与阶段日志 |
+```bash
+bash scripts/serve.sh api --check-translation
+```
 
-网页任务保存在 `$DUB_DATA_DIR/jobs/<id>/`，常驻模型加载日志保存在 `$DUB_DATA_DIR/resident/`。前台服务可用 `Ctrl+C` 停止。
+### 换用其他 API
+
+使用 DeepSeek、OpenAI 等兼容服务时，在配置里指定 API 基础地址、模型 ID，以及保存密钥的**环境变量名**。配音后端可用 `lightx2v` 做音色克隆，或用 `openai_compatible` 选择预设音色。用自己的配置启动网页时，应先启动配置所指向的 TBDub 口型服务。例如先在服务端环境中设置翻译服务的 `LLM_BASE_URL`、`LLM_MODEL_ID` 和私有密钥 `LIGHTDUBBER_LLM_API_KEY`，再设置配音服务的 `LIGHTX2V_API_KEY`。
+
+```bash
+.venv/bin/python scripts/configure.py --models "$MODEL_DIR" \
+  --translation-backend openai_compatible --translation-url "$LLM_BASE_URL" \
+  --translation-model "$LLM_MODEL_ID" --translation-api-key-env LIGHTDUBBER_LLM_API_KEY \
+  --tts-backend lightx2v --tts-api-key-env LIGHTX2V_API_KEY --output config.local.json
+DUB_GPUS=2 bash scripts/serve.sh api --config "$PWD/config.local.json"
+```
+
+<a id="studio"></a>
+
+## 3. 启动 Studio 节点画布
+
+选择一条命令。使用 API 时，先按上一节设置 `TRANSLATION_MODEL`。画布有独立的任务队列和工作流数据，每种方式的入口均为 `http://127.0.0.1:18321/studio`。
+
+| 要使用的模型 | 启动命令 |
+| --- | --- |
+| 本地 LightLLM、Qwen3-TTS 和 TBDub | `TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio` |
+| TokenHub、LightX2V Studio 和本地 TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
+| 复用正在运行的模型服务，例如本地一键网页启动的服务 | `DUB_GPUS=3 bash scripts/serve.sh studio --config "$DUB_RUN_ROOT/local/latest/config.json"` |
+
+同机同时开启一键网页和画布时，使用最后一种方式，并为画布选择空闲的任务 GPU。复用 API 服务时，配置文件改为 `"$DUB_RUN_ROOT/api/latest/config.json"`，并在画布进程的环境中设置配置所引用的凭据。保持提供模型服务的进程运行。一键网页通过 `--config` 复用服务时，LightLLM/vLLM 加 Qwen3-TTS 选 `local`，云端翻译和配音选 `api`。Studio 也能复用混合配置，例如 API 翻译加本地 Qwen3-TTS。画布进入后可先选择「绑定人物与台词」并点击「运行至此」，检查人物和台词，再运行下游。[画布使用与人工校正](studio.md)
+
+<a id="operations"></a>
+
+## 多卡、公网与停止
+
+- **任务并发。** 普通网页的 `DUB_GPUS=2,3` 建立两张卡的共享模型池，并开启四个视频任务槽。识别、视觉、分离、TTS 微批和目标语音对齐按 FIFO 排到空闲卡；翻译请求、口型 HTTP 等待和编码不占模型执行槽。每个模型进程串行执行，避免同一份模型被多线程同时调用。Studio 仍按工作流分配 GPU。
+- **口型并发。** `TBDUB_GPUS=6,7` 开两个相同权重的 TBDub 副本。一个或多个视频的口型片段都可分配给空闲副本，生成结果按原时间线排列。默认两个副本的服务/指标端口分别为 18441/18442、18443/18444。本地翻译默认监听 18440。需要换端口时，`PORT` 指定网页端口，`TRANSLATION_PORT` 指定本地翻译端口，`TBDUB_PORT` 和 `TBDUB_METRIC_PORT` 指定第一个副本的服务和指标端口。
+- **公网访问。** 在启动命令末尾加 `--public`，终端会打印本次的 HTTPS 入口。默认使用 `cloudflared`，将它放入 PATH 或设置 `CLOUDFLARED_BIN`。已有 tunnl 配置时设置 `PUBLIC_TUNNEL=tunnl`、`TUNNL_KEY` 和 `TUNNL_KNOWN_HOSTS`。临时链接可供其他人使用，API 费用记入启动服务的账号。
+- **停止。** 在启动终端按 `Ctrl+C`。启动器会关闭本次启动的网页、模型服务和隧道。使用 `--config` 连接的已有模型服务由其启动进程管理。
+
+也可在模型服务运行时，用生成的配置在空闲 GPU 上直接提交一个视频。将原片路径和目标语言替换为实际值。
+
+```bash
+.venv/bin/python main.py --config "$DUB_RUN_ROOT/local/latest/config.json" --gpu 3 \
+  --source input.mp4 --target-language en --output outputs/example_en
+```
+
+<a id="logs"></a>
+
+## 检查状态与日志
+
+在第二个终端运行对应的健康检查。普通网页显示 `warming` 时正在加载模型。`ok` 表示所有配置的网页 worker 已就绪。Studio 的健康检查报告工作流队列 worker 状态，节点模型在执行时加载。
+
+```bash
+curl --noproxy '*' -fsS http://127.0.0.1:18320/healthz
+# Studio
+curl --noproxy '*' -fsS http://127.0.0.1:18321/healthz
+```
+
+启动终端会打印本次运行目录。默认 `DUB_RUN_ROOT` 为仓库的 `outputs/`。下表使用相对于 `DUB_RUN_ROOT` 的路径，`<mode>` 为 `local`、`api` 或 `studio`。
+
+| 要查看的内容 | 位置 |
+| --- | --- |
+| 启动配置和网页日志 | `<mode>/latest/config.json`、`<mode>/latest/web.log` |
+| 翻译、口型和公网服务日志 | `<mode>/latest/` 下的 `translation.log`、`tbdub-<端口>.log`、`tunnel.log`，对应服务启动时生成 |
+| 一键网页的任务与模型调度日志 | `<mode>/data/worker_slot<槽号>.log`、`<mode>/data/model_scheduler.log`，模型加载日志在 `resident/gpu<卡号>/` |
+| 一键网页的任务进度和成片 | `<mode>/data/jobs/<job_id>/pipeline.log`、`<mode>/data/jobs/<job_id>/output/final.mp4` |
+| 一键网页的分阶段日志 | `<mode>/data/jobs/<job_id>/output/logs/` 下的 `01_recognition/`、`02_separation/`、`03_translation_and_tts/` 和 `04_render/` |
+| 画布的运行日志 | `studio/data/workflows/<workflow_id>/runs/<run_id>/worker.log`，节点日志也可直接在网页「日志」页查看 |
+
+三种模式的队列与上传目录各自独立，分别为 `DUB_RUN_ROOT` 下的 `local/data/`、`api/data/` 和 `studio/data/`。切换到 API 模式后，原先排队的本地视频仍留在本地队列。要接回已有的队列，用原来的模式启动，并将 `DUB_DATA_DIR` 指向该队列的数据目录。多个实例同时运行时，各自使用独立目录。将 `DUB_RUN_ROOT` 设到空间充足的卷可容纳原片、裁剪、生成帧和成片。每种模式的命令行选项可用对应的帮助命令查看，例如 `bash scripts/serve.sh studio --help`。
+
+## 自动译文审校与时长校正
+
+本地模型、API 和 Studio 使用同一套校正流程：
+
+1. 结合分离后的人声和画面中的说话活动，修正漏掉连续音节的对白边界。人物绑定、相邻对白、切镜和人工时间戳约束校正范围。
+2. 按对白翻译并实测 TTS 时长，最多尝试 3 版译文、每版 3 次配音。保持视频原时间线。
+3. 将整片所有分镜的原文、最终译文、说话人、时间窗和实测时长一起交给配置的翻译 LLM，统一检查重复、漏义、指代、数字和前后表达。只做一轮整片审校，不截断对白或按文件名套用修正。
+4. 只为审校改过的句子重新配音，最多 3 次；没有修改的句子复用原配音。此后不再逐句改写译文。语音仍按固定时间线放置，保留人工译文和绑定关系。
+
+整片审校使用当前配置的翻译后端，无需另配 API。若回答格式有误，最多再请求两次格式修正，每次仍包含完整原文与译文。原文和译文的句子边界能明确对应时，每次修改限定在对应句子内；原有音频分段和时间线不变。源文本本身存在疑义时，审校记录 `source_issues`，不会凭上下文擅自改写识别原文。成片仍会生成，网页和处理报告显示需要核实的条目；LLM 审校不等于对原声或生成音频做了独立识别验证。
+
+审校记录位于任务输出的 `speech/translation_review/`：`input.json` 保存完整对照输入，`response.txt` 保存模型回答，`review.json` 列出修改前后文本、原因及原文疑点。`report.json` 包含同一份审校摘要，翻译与 TTS 耗时计入第三阶段。
+
+本地翻译服务的上下文默认是 32768 token，包含输入和输出预算；可通过 `MODEL_MAX_LENGTH` 调整后重启翻译服务。API 服务需要支持完整对话的上下文长度。修改推理代码后，应等正在执行的任务结束，再重启常驻 worker，避免进程混用新旧模块。
+
+
+### 推理调度与批处理
+
+普通网页启动命令不变，不需要增加 HTTP worker。一个网页进程管理共享模型池，任务槽数量默认是 `DUB_GPUS` 卡数的两倍。TBDub 仍由 `TBDUB_GPUS` 独立部署，所有视频共享这些口型副本。
+
+- 本地 Qwen3-TTS 使用最多四句的原生批推理。生成预算相同的语句组成微批；不同预算分别执行，保留原有截断拒绝与重试次数。部分生成后中断时，按完整批成员重放随机序列，只写缺失文件。批采样与逐句采样的波形不保证一致；每个语音旁的 `.generation.json` 记录实际批种子、成员摘要和耗时。
+- 独立译句和时长改写最多四路并发，每路独立 HTTP 会话，结果按原对白顺序保存。整片审校仍在其依赖的译文和配音完成后执行。`timings.json` 的 `translation` 是累计请求耗时，`translation_wall` 是并发批次墙钟时间，两者不可混用。
+- S3FD 每批四帧，仍检测每一帧、保持原分辨率和置信度阈值。NMS 使用编译算子，保留原 top-k 和同分排序；JPEG 仍为原来的质量 95，并通过预取与 GPU 推理重叠。
+- GPU 操作的阶段日志增加 `scheduler=shared_gpu`、`gpu`、`queue_seconds` 和 `execution_seconds`。排队时间与模型执行时间分别统计，不能把等待时间当作推理耗时。
+- 取消任务会取消其等待中的模型调用；正在执行的一个微批允许结束，以免影响共享该模型的其他任务。关闭网页时会关闭其任务进程组和共享模型进程组。
+
+短视频任务数不足、网络 API 等待或 CPU 编码受限时，GPU 利用率仍会下降。应结合队列等待时间、阶段执行时间和视频完成吞吐判断性能，不能只看 GPU 利用率。

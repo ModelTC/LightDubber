@@ -48,7 +48,16 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
-bash "$ROOT/scripts/install_unified.sh" "$DUB_ENV"
+if [[ ! -x "$DUB_ENV/bin/python" ]]; then
+  uv venv --python 3.11 "$DUB_ENV"
+fi
+uv pip install --python "$DUB_ENV/bin/python" \
+  --index-url https://download.pytorch.org/whl/cu128 \
+  torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 xformers==0.0.32.post2
+uv pip install --python "$DUB_ENV/bin/python" -r "$ROOT/requirements-unified.txt"
+uv pip install --python "$DUB_ENV/bin/python" --no-deps \
+  scenedetect==0.7.2
+"$DUB_ENV/bin/python" "$ROOT/scripts/link_ffmpeg.py"
 
 if [[ "$TTS" == local ]]; then
   if [[ ! -x "$TTS_ENV/bin/python" ]]; then
@@ -72,4 +81,4 @@ if [[ "$TRANSLATION" == lightllm ]]; then
     "https://github.com/ModelTC/LightLLM/archive/$LIGHTLLM_REVISION.tar.gz"
 fi
 
-printf '\nInstalled. Create your local configuration with scripts/configure.py.\n'
+printf '\nInstalled. Run bash scripts/serve.sh local or bash scripts/serve.sh api.\n'

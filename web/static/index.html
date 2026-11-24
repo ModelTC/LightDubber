@@ -62,7 +62,7 @@
           <div class="drag-overlay" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg><span>松开，添加视频</span></div>
         </div>
         <div class="source-details" id="sourceDetails" hidden><div class="file-icon"><svg class="icon"><use href="#i-film"/></svg></div><div class="file-description"><strong id="fileName"></strong><span id="fileMeta"></span></div><button class="text-button" id="replaceFile" type="button">更换</button><button class="icon-button" id="removeFile" type="button" aria-label="移除已选视频"><svg class="icon"><use href="#i-close"/></svg></button></div>
-        <div class="upload-footer"><span><svg class="icon"><use href="#i-shield"/></svg>素材仅用于本机处理</span><span>不向额外生图或视频 API 发送素材</span></div>
+        <div class="upload-footer"><span><svg class="icon"><use href="#i-shield"/></svg>视频保存在当前服务器</span><span>任务记录仅对当前浏览器可见</span></div>
       </div>
 
       <form class="settings-panel" id="translateForm">
@@ -72,12 +72,9 @@
           <label class="language-field target-field" for="targetLanguage"><span class="field-label">翻译为 <small>TO</small></span><span class="select-wrap"><span class="language-symbol" id="targetSymbol" aria-hidden="true">EN</span><select id="targetLanguage" name="target_language"></select></span></label>
         </div>
         <div class="profile-section">
-          <label class="profile-label" for="modelProfile">模型方案 <small>MODEL PROFILE</small></label>
-          <select id="modelProfile" name="profile" aria-describedby="profileHint"><option value="modern">视频翻译 · 当前路线</option></select>
+          <div class="profile-label">当前服务使用的模型</div>
           <div class="profile-models" id="profileModels" aria-label="当前方案使用的模型"></div>
-          <p id="profileHint" class="profile-hint">完整对白识别、翻译配音、人物绑定与口型编辑。</p>
-        </div>
-        <div class="duration-section">
+          <p id="profileHint" class="profile-hint unavailable" hidden></p>
         </div>
         <div class="processing-notes"><div><span class="note-check"><svg class="icon"><use href="#i-check"/></svg></span><span>自动识别对白与说话人</span></div><div><span class="note-check"><svg class="icon"><use href="#i-check"/></svg></span><span>翻译配音，并匹配可编辑的人物口型</span></div><div><span class="note-check"><svg class="icon"><use href="#i-check"/></svg></span><span>尽量保留原片背景声、音乐与画面</span></div></div>
         <div class="submit-area"><button type="submit" class="button button-primary" id="submitButton" disabled><span class="button-spinner" hidden></span><span id="submitText">开始翻译</span><svg class="icon submit-arrow"><use href="#i-arrow"/></svg></button><div class="upload-progress" id="uploadProgress" hidden><div class="progress-label"><span id="uploadProgressLabel">正在上传</span><button type="button" class="text-button" id="cancelUpload">取消上传</button></div><progress id="uploadProgressBar" aria-label="视频上传进度" max="100" value="0">0%</progress></div><p class="submit-hint" id="submitHint">选择一个视频，开始你的第一次翻译。</p></div>
@@ -112,7 +109,7 @@
   <footer><a class="footer-brand" href="#workspace"><span class="brand-wordmark">LightDubber</span> <span class="brand-separator">/</span> DUB STUDIO</a><span>让好故事，不止一种声音。</span><button type="button" class="text-button" data-open-help>使用与隐私说明 <svg class="icon"><use href="#i-arrow"/></svg></button></footer>
   <div class="toast" id="toast" role="alert" hidden><span id="toastText"></span><button type="button" class="icon-button" id="dismissToast" aria-label="关闭提示"><svg class="icon"><use href="#i-close"/></svg></button></div>
 
-  <dialog id="helpDialog" aria-labelledby="helpTitle"><div class="dialog-heading"><div><span class="eyebrow muted">QUICK GUIDE</span><h2 id="helpTitle">开始前，了解这几件事</h2></div><button type="button" class="icon-button" id="closeHelp" aria-label="关闭使用说明"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body"><h3>目前支持什么？</h3><p>原视频语言自动检测；请选目标语言。当前可选语种以工作台显示为准，视频需包含音轨。</p><h3>怎么让配音贴合时长？</h3><p>系统按原片时间线生成口语译文，在相邻静默里安排配音，并限制局部语速。若配音仍放不下，任务会提示检查台词。</p><h3>如何处理多人和背景声？</h3><p>系统用 Qwen 识别对白、匹配说话人并生成配音；SAM-Audio Large-TV 分离对白与背景，复用 ASR 时间提示；翻译由配置的服务后端完成，TBDub Student 由 LightX2V 服务完成，改译时检查语义是否保留。人脸不可靠的片段仅处理音频，仍可能漏句、配错台词或残留原语言对白。时间对齐不等于内容正确，请完整预览结果。</p><h3>为什么需要等待？</h3><p>视频 worker 按工作台显示的数量并发，翻译模型共享；超出后排队。模型在启动时预热并常驻。进度按处理阶段更新，不是精确剩余时间。</p><h3>谁能看我的素材？</h3><p>上传与结果保存在这台服务器，不会发送给额外的付费生图或视频 API。公网访问时，上传与下载会经当前入口的 Cloudflare 或 Gradio 隧道中转。没有登录密码；当前浏览器会话用于隔离任务，清除 Cookie 后可能无法找回记录。不要上传无权处理或不适合保存在该服务器的敏感素材。</p><h3>输出是什么？</h3><p>生成视频、可用的对比视频、原文、译文和处理报告。文本是识别与翻译记录，不是时间轴字幕文件。处理完成不代表台词已通过内容核验，请在发布前检查结果。</p></div><button type="button" class="button button-primary dialog-confirm" id="confirmHelp">知道了，开始翻译 <svg class="icon"><use href="#i-arrow"/></svg></button></dialog>
+  <dialog id="helpDialog" aria-labelledby="helpTitle"><div class="dialog-heading"><div><span class="eyebrow muted">QUICK GUIDE</span><h2 id="helpTitle">开始前，了解这几件事</h2></div><button type="button" class="icon-button" id="closeHelp" aria-label="关闭使用说明"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="dialog-body"><h3>目前支持什么？</h3><p>原视频语言自动检测；请选目标语言。当前可选语种以工作台显示为准，视频需包含音轨。</p><h3>怎么让配音贴合时长？</h3><p>按照原句时长翻译并合成。配音过长时会尝试改译、借用相邻静默或调整语速，较短时保留静默。</p><h3>如何处理多人和背景声？</h3><p>系统将对白绑定到画面中的说话人，分离并保留背景声，再用上方列出的翻译、配音和口型模型生成成片。没有可靠人脸的片段只替换音频。</p><h3>为什么需要等待？</h3><p>视频 worker 按工作台显示的数量并发，翻译模型共享；超出后排队。模型在启动时预热并常驻。进度按处理阶段更新，不是精确剩余时间。</p><h3>谁能看我的素材？</h3><p>视频与结果保存在当前服务器。使用外部翻译或配音时，相应服务会收到对白文本或参考音频。公网访问时，上传与下载经过所配置的隧道。任务按浏览器会话隔离，清除 Cookie 后可能无法找回记录。</p><h3>输出是什么？</h3><p>生成视频、可用的对比视频、原文、译文和处理报告。文本是识别与翻译记录，不是时间轴字幕文件。处理完成不代表台词已通过内容核验，请在发布前检查结果。</p></div><button type="button" class="button button-primary dialog-confirm" id="confirmHelp">知道了，开始翻译 <svg class="icon"><use href="#i-arrow"/></svg></button></dialog>
 
   <template id="jobRowTemplate"><button type="button" class="job-row"><span class="job-row-icon"><svg class="icon"><use href="#i-film"/></svg></span><span class="job-row-content"><strong></strong><span class="job-row-meta"></span></span><span class="job-row-state"></span></button></template>
 </body>

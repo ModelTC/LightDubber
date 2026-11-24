@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#141b18" />
+    <title>LightDubber Studio · 节点工作台</title>
+    <link rel="icon" href="/static/lightdubber-icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/studio/style.css" />
+    <link rel="stylesheet" href="/static/studio/canvas.css" />
+    <link rel="stylesheet" href="/static/studio/mobile.css" />
+    <link rel="stylesheet" href="/static/studio/speaker-review.css" />
+    <link rel="stylesheet" href="/static/studio/output-views.css" />
+    <link rel="stylesheet" href="/static/studio/review-shell.css" />
+    <script type="module" src="/static/studio/app.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <a class="brand" href="/studio" aria-label="LightDubber Studio"
+        ><img src="/static/lightdubber-icon.svg" width="30" height="30" alt="" /><span
+          >LightDubber <b>Studio</b></span
+        ></a
+      >
+      <div class="workspace-switch">
+        <select id="workflow-select" aria-label="选择工作流">
+          <option value="">正在连接…</option></select
+        ><button
+          class="icon-btn"
+          id="new-workflow"
+          title="新建工作流"
+          aria-label="新建工作流"
+          data-icon="plus"
+        ></button>
+      </div>
+      <div class="header-spacer"></div>
+      <span id="save-status" class="save-status" role="status">连接中</span>
+      <button
+        class="button quiet"
+        id="toggle-library"
+        type="button"
+        aria-controls="library-panel"
+        aria-expanded="false"
+      >
+        节点库
+      </button>
+      <button class="button quiet" id="save-workflow" data-icon="save">保存</button>
+      <button
+        class="icon-btn"
+        id="import-workflow"
+        title="导入工作流"
+        aria-label="导入工作流"
+        data-icon="import"
+      ></button>
+      <button
+        class="icon-btn"
+        id="export-workflow"
+        title="导出工作流"
+        aria-label="导出工作流"
+        data-icon="download"
+      ></button>
+      <div class="header-divider"></div>
+      <button class="button primary" id="run-workflow" data-icon="play" disabled>运行工作流</button>
+      <button class="button danger" id="cancel-run" data-icon="stop" hidden>停止</button>
+      <input id="import-file" type="file" accept="application/json,.json" hidden />
+    </header>
+    <main class="workspace">
+      <aside class="library" id="library-panel" aria-label="节点库">
+        <div class="library-heading">
+          <h1>节点库</h1>
+          <span class="subtle" id="node-count"></span>
+        </div>
+        <label class="search-box"
+          ><span data-icon="search"></span
+          ><input
+            id="node-search"
+            placeholder="搜索节点…"
+            autocomplete="off"
+            aria-label="搜索节点"
+          /><kbd>/</kbd></label
+        >
+        <div class="library-list" id="node-library"></div>
+        <div class="library-bottom">
+          <button class="button quiet" id="fit-canvas" data-icon="fit">适应画布</button
+          ><button
+            class="icon-btn"
+            id="show-help"
+            aria-label="操作说明"
+            title="操作说明"
+            data-icon="help"
+          ></button>
+        </div>
+      </aside>
+      <button
+        id="library-backdrop"
+        class="library-backdrop"
+        type="button"
+        aria-label="收起节点库"
+      ></button>
+      <section class="canvas-shell" aria-label="工作流画布">
+        <div class="canvas-heading">
+          <div>
+            <input
+              id="workflow-name"
+              class="workflow-name"
+              value="未命名工作流"
+              aria-label="工作流名称"
+            /><span id="workflow-meta" class="subtle"></span>
+          </div>
+          <span class="run-state" id="run-state"><i></i>就绪</span>
+        </div>
+        <div
+          id="canvas"
+          class="canvas"
+          tabindex="0"
+          aria-label="节点画布"
+          aria-describedby="canvas-hint"
+        >
+          <div id="scene" class="scene">
+            <svg id="edges" class="edges" aria-label="节点连接"></svg>
+            <div id="nodes" class="nodes"></div>
+          </div>
+          <div class="empty-canvas" id="empty-canvas" hidden>
+            <span data-icon="nodes"></span>
+            <h2>把流程放到画布上</h2>
+            <p>从左侧添加节点，连接输入与输出。</p>
+            <button class="button" id="load-template">使用视频翻译模板</button>
+          </div>
+        </div>
+        <div id="canvas-selection" class="canvas-selection" hidden>
+          <span id="selection-label"></span>
+          <button id="fit-selection" type="button" title="聚焦选中节点（.）" data-icon="fit">
+            聚焦
+          </button>
+          <button
+            id="delete-selection"
+            type="button"
+            title="删除选中项（Delete）"
+            aria-label="删除选中项"
+            data-icon="trash"
+          ></button>
+        </div>
+        <div class="canvas-footer">
+          <div class="canvas-hint" id="canvas-hint">
+            滚轮缩放 · 空格拖动平移 · Shift 框选 · 双击节点查看详情
+          </div>
+          <div class="canvas-controls">
+            <div class="history-controls" role="group" aria-label="编辑历史">
+              <button
+                class="icon-btn"
+                id="undo-graph"
+                type="button"
+                title="撤销（Ctrl / ⌘ + Z）"
+                aria-label="撤销"
+                disabled
+              >
+                ↶
+              </button>
+              <button
+                class="icon-btn"
+                id="redo-graph"
+                type="button"
+                title="重做（Ctrl / ⌘ + Shift + Z）"
+                aria-label="重做"
+                disabled
+              >
+                ↷
+              </button>
+            </div>
+            <div class="zoom-controls" role="group" aria-label="画布视图">
+              <button
+                class="icon-btn"
+                id="zoom-out"
+                title="缩小（−）"
+                aria-label="缩小"
+                data-icon="minus"
+              ></button
+              ><button id="zoom-value" class="zoom-value" title="恢复 100%（0）">100%</button
+              ><button
+                class="icon-btn"
+                id="zoom-in"
+                title="放大（+）"
+                aria-label="放大"
+                data-icon="plus"
+              ></button
+              ><button
+                class="icon-btn"
+                id="fit-bottom"
+                title="适应整个画布（Home）"
+                aria-label="适应画布"
+                data-icon="fit"
+              ></button>
+            </div>
+          </div>
+        </div>
+        <div class="run-progress" id="run-progress" hidden><div id="run-progress-bar"></div></div>
+      </section>
+      <aside id="inspector" class="inspector" aria-label="节点详细信息" hidden>
+        <div class="inspector-header">
+          <span id="inspector-icon" class="inspector-icon"></span>
+          <div>
+            <h2 id="inspector-title"></h2>
+            <span id="inspector-subtitle" class="subtle"></span>
+          </div>
+          <button
+            class="icon-btn"
+            id="expand-inspector"
+            title="展开详情"
+            aria-label="展开详情"
+            data-icon="expand"
+          ></button
+          ><button
+            class="icon-btn"
+            id="close-inspector"
+            title="关闭详情"
+            aria-label="关闭详情"
+            data-icon="close"
+          ></button>
+        </div>
+        <nav class="inspector-tabs" aria-label="节点详情">
+          <button class="active" data-tab="parameters">参数</button
+          ><button data-tab="inputs">输入</button><button data-tab="outputs">输出</button
+          ><button data-tab="logs">日志</button>
+        </nav>
+        <div id="inspector-content" class="inspector-content"></div>
+        <div class="inspector-footer">
+          <button
+            id="delete-node"
+            class="icon-btn danger-text"
+            title="删除节点"
+            aria-label="删除节点"
+            data-icon="trash"
+          ></button
+          ><button id="duplicate-node" class="button quiet" data-icon="copy">复制节点</button
+          ><button id="run-node" class="button primary" data-icon="play">运行至此</button>
+        </div>
+      </aside>
+    </main>
+    <div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
+    <dialog id="help-dialog" class="help-dialog">
+      <div class="dialog-heading">
+        <h2>画布操作</h2>
+        <button class="icon-btn" id="close-help" aria-label="关闭操作说明" data-icon="close"></button>
+      </div>
+      <dl>
+        <dt>添加节点</dt>
+        <dd>双击空白处搜索并添加节点（↑ ↓ 选择、Enter 添加）；也可从左侧点击或拖入</dd>
+        <dt>连接端口</dt>
+        <dd>拖动连接，或依次点击两个同类型端口；Esc 取消。输入接到新输出时会替换旧连线。</dd>
+        <dt>键盘连线</dt>
+        <dd>Tab 聚焦端口，Enter 开始；Tab 切换到目标端口，Enter 连接</dd>
+        <dt>详细编辑</dt>
+        <dd>双击节点，在右侧查看参数、输入和输出</dd>
+        <dt>删除</dt>
+        <dd>选中节点或连线，按 Delete / Backspace；也可点击画布中的删除按钮</dd>
+        <dt>多选与整组移动</dt>
+        <dd>Shift + 拖动空白处框选；Shift / Ctrl / ⌘ + 点击增减选择。拖动选中节点的标题移动整组。</dd>
+        <dt>全选</dt>
+        <dd>画布获得焦点后按 Ctrl / ⌘ + A</dd>
+        <dt>平移</dt>
+        <dd>拖动画布空白处；空格 + 拖动或按住鼠标中键，可从任意位置平移；Shift + 滚轮横移</dd>
+        <dt>缩放</dt>
+        <dd>滚轮以光标为中心缩放；+ / − 调整，0 恢复 100%</dd>
+        <dt>适应与聚焦</dt>
+        <dd>Home 显示全部节点；. 聚焦选中节点（未选时显示全部）</dd>
+        <dt>撤销与重做</dt>
+        <dd>Ctrl / ⌘ + Z 撤销；Ctrl / ⌘ + Shift + Z 重做</dd>
+        <dt>保存</dt>
+        <dd>Ctrl / ⌘ + S</dd>
+        <dt>局部重跑</dt>
+        <dd>选中节点后点击「运行至此」</dd>
+        <dt>运行 / 停止</dt>
+        <dd>Ctrl / ⌘ + Enter 运行；Ctrl / ⌘ + Alt + Enter 停止</dd>
+        <dt>导入工作流</dt>
+        <dd>Ctrl / ⌘ + O</dd>
+      </dl>
+    </dialog>
+  </body>
+</html>

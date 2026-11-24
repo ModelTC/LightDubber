@@ -3,7 +3,7 @@
   "models_dir": "models",
   "s3fd_model": "models/talknet/sfd_face.pth",
   "loconet_model": "models/loconet/loconet_unitalk.model",
-  "gpu": 6,
+  "gpu": 0,
   "source_language": "auto",
   "max_side": 0,
   "detection_scale": 1,

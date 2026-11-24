@@ -11,7 +11,7 @@ import traceback
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from runtime.config import ROOT
+from runtime.config import ROOT, tbdub_endpoints
 from runtime.environment import native_environment
 from runtime.execution import FunctionCall
 
@@ -56,6 +56,28 @@ def completed_call(python, call, result, check):
     return completed
 
 
+class CurrentStderr:
+    """Keep third-party logging attached to the currently executing stage."""
+
+    def write(self, message):
+        return sys.stderr.write(message)
+
+    def flush(self):
+        return sys.stderr.flush()
+
+
+def release_stage_log(stream):
+    loggers = [logging.getLogger(), *logging.Logger.manager.loggerDict.values()]
+    for logger in loggers:
+        if not isinstance(logger, logging.Logger):
+            continue
+        for handler in logger.handlers:
+            if isinstance(handler, logging.StreamHandler) and handler.stream is stream:
+                handler.setStream(CurrentStderr())
+                if handler.flush == stream.flush:
+                    handler.flush = handler.stream.flush
+
+
 @contextmanager
 def stage_output(path):
     logger = logging.getLogger()
@@ -71,6 +93,7 @@ def stage_output(path):
         finally:
             logger.handlers = previous
             logger.setLevel(level)
+            release_stage_log(log)
             handler.close()
 
 
@@ -89,17 +112,25 @@ def model_roles(config):
 
 
 def check_services(config):
+    from contextlib import closing
+
+    from requests import RequestException
     from runtime.clients import LipSync, Translator
 
-    clients = [LipSync(config["tbdub_url"])]
+    errors = []
+    for url in tbdub_endpoints(config):
+        with closing(LipSync(url)) as service:
+            try:
+                service.health()
+                break
+            except RequestException as error:
+                errors.append(f"{url}: {error}")
+    else:
+        raise RuntimeError("No reachable TBDub service: " + "; ".join(errors))
     if config["translation_backend"] in ("lightllm", "vllm"):
-        clients.append(Translator(config["translation_url"], config["translation_model"],
-                                  api_key_env=config["translation_api_key_env"], backend=config["translation_backend"]))
-    for client in clients:
-        try:
-            client.health()
-        finally:
-            client.close()
+        with closing(Translator(config["translation_url"], config["translation_model"],
+                                api_key_env=config["translation_api_key_env"], backend=config["translation_backend"])) as translator:
+            translator.health()
 
 
 def warm_models(roles, config):
@@ -136,11 +167,11 @@ def warm_models(roles, config):
 
 
 class Engine:
-    def __init__(self, python, roles, config, gpu, log_directory, inherited_fds=()):
+    def __init__(self, python, roles, config, gpu, log_directory, inherited_fds=(), *, warmup=True):
         self.python = python
         log_directory.mkdir(parents=True, exist_ok=True)
         self.log = (log_directory / f"{roles[0]}.log").open("a")
-        command = [python, "-m", "runtime.processes", "--config", str(config), "--roles", ",".join(roles)]
+        command = [python, "-m", "runtime.processes", "--config", str(config), "--roles", ",".join(roles) if warmup else ""]
         environment = {**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu), "PYTHONUNBUFFERED": "1",
                        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "MODELSCOPE_OFFLINE": "1",
                        "TOKENIZERS_PARALLELISM": "false", "OMP_NUM_THREADS": "4", "OPENBLAS_NUM_THREADS": "4"}
@@ -173,13 +204,14 @@ class Engine:
 
 
 class StagePool:
-    def __init__(self, config, config_path, gpu, log_directory, inherited_fds=()):
+    def __init__(self, config, config_path, gpu, log_directory, inherited_fds=(), *, warmup=True):
         self.engines, self.loaded = {}, []
         self.current_log = None
-        check_services(config)
+        if warmup:
+            check_services(config)
         try:
             for python, roles in model_roles(config).items():
-                engine = Engine(python, roles, config_path, gpu, log_directory, inherited_fds)
+                engine = Engine(python, roles, config_path, gpu, log_directory, inherited_fds, warmup=warmup)
                 self.engines[python] = engine
                 ready = engine.receive()
                 if ready["type"] != "ready":
@@ -271,4 +303,4 @@ if __name__ == "__main__":
     parser.add_argument("--config", required=True)
     parser.add_argument("--roles", required=True)
     arguments = parser.parse_args()
-    engine_loop(arguments.config, arguments.roles.split(","))
+    engine_loop(arguments.config, [role for role in arguments.roles.split(",") if role])

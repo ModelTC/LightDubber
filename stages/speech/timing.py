@@ -2,12 +2,11 @@
 
 import math
 import re
-from collections import defaultdict
-from statistics import median
 
 import numpy as np
 
 MAX_TEMPO = 1.10
+NATURAL_DURATION_TOLERANCE = .10
 TIMING_POLICY = "fixed_timeline_v1"
 ATEMPO_GUARD_SECONDS = .04
 CJK = ("zh", "ja", "ko")
@@ -20,40 +19,22 @@ def text_units(text, language):
     return len(re.findall(r"[^\W_]+(?:['’][^\W_]+)*", text))
 
 
-def estimated_seconds(text, language):
-    return .10 + text_units(text, language) / DEFAULT_RATES.get(language, 2.5)
-
-
 def unit_budget(seconds, language, rate=None):
     return max(1, math.floor(max(0., seconds - .10) * (rate or DEFAULT_RATES.get(language, 2.5))))
 
 
-def voice_key(record, references):
-    reference = references[record["speaker_id"]]
-    if "voice" in reference:
-        return f"preset:{reference['voice']}"
-    return reference.get("reference_speaker_id") or record["speaker_id"]
-
-
-def calibrate_voices(records, references, language):
-    """Use real prepared TTS takes. Single-word clips are poor rate estimators."""
-    by_voice = defaultdict(list)
-    for row in records:
-        if row["status"] == "preserve_original" or "tts_duration" not in row:
-            continue
-        units = text_units(row["target_text"], language)
-        duration = row["tts_duration"]
-        if units >= (4 if language in CJK else 3) and duration >= .55:
-            by_voice[voice_key(row, references)].append(units / (duration - .10))
-    rates = {key: {"units_per_second": median(values), "samples": len(values)}
-             for key, values in by_voice.items()}
-    values = [value for group in by_voice.values() for value in group]
-    return {"voices": rates, "language_units_per_second": median(values) if values else None,
-            "samples": len(values)}
-
-
 def available_seconds(record):
     return max(0., record["window_end"] - record["window_start"])
+
+
+def natural_duration_bounds(record):
+    source = record["end"] - record["start"]
+    return (source * (1 - NATURAL_DURATION_TOLERANCE),
+            min(source * (1 + NATURAL_DURATION_TOLERANCE), available_seconds(record) * MAX_TEMPO))
+
+
+def spoken_seconds(record):
+    return record["tts_duration"] - record.get("tts_preparation", {}).get("padded_trailing_seconds", 0.)
 
 
 def placement(record):
@@ -65,16 +46,6 @@ def placement(record):
         return start, 1.0
     # Keep a small safety margin for frame rounding inside FFmpeg atempo.
     return record["window_start"], duration / max(.01, capacity - ATEMPO_GUARD_SECONDS)
-
-
-def shortening_budget(record, language, calibration, references):
-    units = text_units(record["target_text"], language)
-    capacity = available_seconds(record)
-    voice = calibration["voices"].get(voice_key(record, references), {})
-    rate = voice.get("units_per_second") or calibration["language_units_per_second"]
-    measured_budget = math.floor(units * capacity / record["tts_duration"])
-    calibrated_budget = unit_budget(capacity, language, rate) if rate else measured_budget
-    return max(1, min(units - 1, calibrated_budget, measured_budget))
 
 
 class SourcePauses:

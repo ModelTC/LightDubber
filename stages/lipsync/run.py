@@ -1,13 +1,17 @@
 """Send lossless face crops to LightX2V; feather and paste returned crops locally."""
 
+import fcntl
 import hashlib
 import json
 import wave
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
+from threading import Event
 
 from runtime.utils import write_json
 
 from stages.lipsync.model import TBDubModel
+from stages.lipsync.pool import TBDubPool
 from stages.lipsync.utils import model_boxes, load_source_frames
 
 from stages.lipsync.geometry import (
@@ -20,8 +24,13 @@ from stages.lipsync.geometry import (
 def restore_manifest(plan, path, request):
     if path.exists():
         manifest = json.loads(path.read_text())
-        if manifest["request"] != request:
+        previous = manifest["request"]
+        previous_urls = TBDubPool(previous["server_url"]).urls
+        requested_urls = TBDubPool(request["server_url"]).urls
+        if (previous["plan_sha256"] != request["plan_sha256"] or previous["renderer"] != request["renderer"]
+                or not set(previous_urls).intersection(requested_urls)):
             raise ValueError("Render checkpoint belongs to another plan or model path")
+        manifest["request"] = request
         return manifest
     return {"status": "running", "request": request, "source_video": plan["source_video"],
             "target_audio_path": plan["target_audio_path"], "fps": 25, "frames": plan["frames"], "jobs": []}
@@ -58,42 +67,74 @@ def render_job(job, frames, client, output):
             "task_id": task_id, "frame_directory": str(directory)}
 
 
+def render_segment(job, plan, client, output, stop):
+    if stop.is_set():
+        raise CancelledError()
+    try:
+        print(f"Rendering {job['id']} [{job['start_frame']}, {job['end_frame']})", flush=True)
+        frames = load_source_frames(plan["source_video"], plan["frames"], job["start_frame"], job["end_frame"])
+        return render_job(job, frames, client, output)
+    except Exception:
+        stop.set()
+        raise
+
+
 def run_stage(*, plan, output_dir, server_url):
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    # Two callers resuming the same directory share its receipts and checkpoint.
+    with (output / ".render.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        render_plan(plan, output, TBDubPool(server_url))
+
+
+def render_plan(plan, output, pool):
     plan_bytes = Path(plan).read_bytes()
     plan = json.loads(plan_bytes)
     if plan["fps"] != 25:
         raise ValueError("TBDub requires a shared 25 FPS timeline")
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
     manifest_path = output / "render_manifest.json"
     request = {"plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
-               "server_url": server_url, "renderer": "lightx2v_tbdub_v1"}
+               "server_url": list(pool.urls) if len(pool.urls) > 1 else pool.urls[0], "renderer": "lightx2v_tbdub_v1"}
     manifest = restore_manifest(plan, manifest_path, request)
     finished = {job["id"]: job for job in manifest["jobs"] if completed_result(job)}
-    manifest.update(status="running", jobs=list(finished.values()))
+    jobs = plan["jobs"]
+    if len({job["id"] for job in jobs}) != len(jobs):
+        raise ValueError("Lip-sync jobs must have unique IDs within a render plan")
+    pending = []
+    for job in jobs:
+        if job["id"] in finished:
+            print(f"Retaining rendered {job['id']}", flush=True)
+        elif job["action"] == "audio_only":
+            finished[job["id"]] = {**job, "status": "audio_only", "frame_directory": None}
+        else:
+            pending.append(job)
+    manifest.update(status="running", jobs=[finished[j["id"]] for j in jobs if j["id"] in finished])
     manifest.pop("error", None)
     write_json(manifest_path, manifest)
-    client = TBDubModel(server_url)
-    try:
-        for job in plan["jobs"]:
-            if job["id"] in finished:
-                result = finished[job["id"]]
-                print(f"Retaining rendered {job['id']}", flush=True)
-            elif job["action"] == "audio_only":
-                result = {**job, "status": "audio_only", "frame_directory": None}
-            else:
-                print(f"Rendering {job['id']} [{job['start_frame']}, {job['end_frame']})", flush=True)
-                frames = load_source_frames(plan["source_video"], plan["frames"],
-                                            job["start_frame"], job["end_frame"])
-                result = render_job(job, frames, client, output)
-            finished[job["id"]] = result
-            manifest["jobs"] = [finished[item["id"]] for item in plan["jobs"] if item["id"] in finished]
+    if pending:
+        stop = Event()
+        client = TBDubModel(pool, stop)
+        error = None
+        with ThreadPoolExecutor(max_workers=min(len(pool.urls), len(pending))) as workers:
+            futures = [workers.submit(render_segment, job, plan, client, output, stop) for job in pending]
+            try:
+                for future in as_completed(futures):
+                    try:
+                        result = future.result()
+                    except CancelledError:
+                        continue
+                    except Exception as exc:
+                        error = error or exc
+                        continue
+                    finished[result["id"]] = result
+                    manifest["jobs"] = [finished[j["id"]] for j in jobs if j["id"] in finished]
+                    write_json(manifest_path, manifest)
+            finally:
+                stop.set()
+        if error is not None:
+            manifest.update(status="failed", error=str(error))
             write_json(manifest_path, manifest)
-    except Exception as error:
-        manifest.update(status="failed", error=str(error))
-        write_json(manifest_path, manifest)
-        raise
-    finally:
-        client.close()
+            raise error
     manifest["status"] = "complete"
     write_json(manifest_path, manifest)

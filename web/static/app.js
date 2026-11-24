@@ -13,7 +13,7 @@ const stageGroups = [
   ["render", "compose", "compose_audio_only"],
   ["adaptive_duration", "report"],
 ];
-const state = { csrf: "", limits: null, service: null, profiles: [], profileSelected: false, file: null, duration: 0, previewURL: "", jobs: [], selectedId: "", uploading: false, canceledUpload: false, uploadId: "", uploadXhr: null, resultKey: "", resultMode: "final", toastTimer: null, pollTimer: null, ready: false, refreshing: false };
+const state = { csrf: "", limits: null, service: null, profile: null, file: null, duration: 0, previewURL: "", jobs: [], selectedId: "", uploading: false, canceledUpload: false, uploadId: "", uploadChunkBytes: 0, uploadXhr: null, resultKey: "", resultMode: "final", toastTimer: null, pollTimer: null, ready: false, refreshing: false };
 
 function jobStatusName(job) {
   if (job.status !== "succeeded") return statusNames[job.status];
@@ -24,7 +24,7 @@ function jobStatusName(job) {
 }
 
 function renderProfile() {
-  const profile = state.profiles.find((item) => item.id === $("modelProfile").value);
+  const profile = state.profile;
   $("profileModels").replaceChildren(...(profile?.models || []).map((model) => {
     const item = document.createElement("span");
     const stage = document.createElement("small");
@@ -32,13 +32,14 @@ function renderProfile() {
     item.append(stage, model.name);
     return item;
   }));
-  $("profileHint").textContent = profile && !profile.available ? profile.reason : "Qwen 识别并对齐完整音频；SAM-Audio Large-TV 分离对白与背景；翻译服务生成译文，Qwen TTS 配音，LightX2V TBDub Student 编辑口型。没有可绑定的嘴部时只替换译音，模型执行异常则报错，不将失败当作成功。改译会检查语义；识别可能漏句，背景可能残留原对白。";
-  $("profileHint").classList.toggle("unavailable", Boolean(profile && !profile.available));
+  $("profileHint").textContent = profile.reason;
+  $("profileHint").hidden = profile.available;
 }
 
 function sourceLanguageName(job) {
   if (job.source_language !== "auto") return languageNames[job.source_language] || job.source_language;
-  const detected = languageNames[job.detected_source_language];
+  const codes = job.detected_source_languages || [job.detected_source_language];
+  const detected = codes.map(code => languageNames[code]).filter(Boolean).join(" / ");
   return detected ? `自动检测（${detected}）` : languageNames.auto;
 }
 
@@ -91,12 +92,12 @@ function setOnline(online, service) {
   if (service) state.service = service;
   const warming = state.service && state.service.ready_workers < state.service.total_workers;
   $("serviceStatus").dataset.state = online ? warming ? "warming" : "ready" : "offline";
-  $("serviceText").textContent = !online ? "连接暂时中断" : state.service ? `${state.service.total_workers} 卡常驻 · 就绪 ${state.service.ready_workers}/${state.service.total_workers} · 处理中 ${state.service.busy_workers}` : "服务在线";
+  $("serviceText").textContent = !online ? "连接暂时中断" : state.service ? `${state.service.model_gpus?.length ?? state.service.total_workers} 张模型卡 · 任务槽就绪 ${state.service.ready_workers}/${state.service.total_workers} · 处理中 ${state.service.busy_workers}` : "服务在线";
 }
 
 function updateForm() {
   const tooLong = state.limits?.max_duration_seconds > 0 && state.duration > state.limits.max_duration_seconds;
-  const profile = state.profiles.find((item) => item.id === $("modelProfile").value);
+  const profile = state.profile;
   const unavailable = !profile?.available;
   const warming = state.service && state.service.ready_workers === 0;
   $("targetSymbol").textContent = $("targetLanguage").value === "zh" ? "中" : $("targetLanguage").value.toUpperCase();
@@ -104,9 +105,9 @@ function updateForm() {
   $("submitButton").querySelector(".button-spinner").hidden = !state.uploading;
   $("submitButton").querySelector(".submit-arrow").hidden = state.uploading;
   $("submitText").textContent = state.uploading ? "正在提交素材" : state.uploadId ? "继续提交" : "开始翻译";
-  for (const id of ["targetLanguage", "modelProfile", "chooseFile", "replaceFile", "removeFile"]) $(id).disabled = state.uploading;
+  for (const id of ["targetLanguage", "chooseFile", "replaceFile", "removeFile"]) $(id).disabled = state.uploading;
   $("submitHint").classList.toggle("error", Boolean(tooLong));
-  $("submitHint").textContent = !state.ready ? "正在连接本机翻译服务…" : unavailable ? profile?.reason || "模型配置尚未就绪。" : warming ? `模型预热中（${state.service.ready_workers}/${state.service.total_workers}），可以先选择视频。` : tooLong ? `视频超过 ${state.limits.max_duration_seconds} 秒，请先截取需要翻译的部分。` : state.uploading ? "素材分块上传，请保持页面开启。" : state.file ? `提交后分配给空闲显卡，最多 ${state.service.total_workers} 个视频同时处理。` : "选择一个视频，开始你的第一次翻译。";
+  $("submitHint").textContent = !state.ready ? "正在连接本机翻译服务…" : unavailable ? profile?.reason || "模型配置尚未就绪。" : warming ? `模型预热中（${state.service.ready_workers}/${state.service.total_workers}），可以先选择视频。` : tooLong ? `视频超过 ${state.limits.max_duration_seconds} 秒，请先截取需要翻译的部分。` : state.uploading ? "素材分块上传，请保持页面开启。" : state.file ? `提交后各阶段使用空闲模型，最多 ${state.service.total_workers} 个视频同时处理。` : "选择一个视频，开始你的第一次翻译。";
 }
 
 function setFile(file) {
@@ -227,9 +228,12 @@ function sendChunk(uploadId, offset, chunk) {
 async function uploadChunk(uploadId, offset, chunk) {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (state.canceledUpload) throw new Error("上传已取消。");
-    try { return await sendChunk(uploadId, offset, chunk); }
+    const part = chunk.slice(0, state.uploadChunkBytes);
+    try { return await sendChunk(uploadId, offset, part); }
     catch (error) {
       if (state.canceledUpload || !error.retryable) throw error;
+      // Smaller requests can finish before an unstable tunnel cuts the connection.
+      state.uploadChunkBytes = Math.max(256 * 1024, Math.floor(state.uploadChunkBytes / 2));
       // A lost response is not proof the chunk was lost. Check before resending.
       let remote;
       try { remote = await api(`/api/uploads/${uploadId}`, { timeoutMs: 15000 }); }
@@ -283,19 +287,22 @@ async function submit(event) {
     } else {
       upload = await api("/api/uploads", { method: "POST", body: JSON.stringify({ filename: state.file.name, size: state.file.size }) });
     }
+    if (state.uploadId !== upload.upload_id || !state.uploadChunkBytes) {
+      state.uploadChunkBytes = Math.min(upload.chunk_bytes, 1024 * 1024);
+    }
     state.uploadId = upload.upload_id;
     let offset = upload.offset;
     renderUploadProgress(offset);
     while (offset < state.file.size) {
       if (state.canceledUpload) throw new Error("上传已取消。");
-      const chunk = state.file.slice(offset, offset + upload.chunk_bytes);
+      const chunk = state.file.slice(offset, offset + state.uploadChunkBytes);
       offset = await uploadChunk(upload.upload_id, offset, chunk);
     }
     if (state.canceledUpload) throw new Error("上传已取消。");
     $("uploadProgressLabel").textContent = "上传完成，正在检查视频并加入队列…";
     $("cancelUpload").disabled = true;
     submittingJob = true;
-    const request = { upload_id: upload.upload_id, source_language: "auto", target_language: $("targetLanguage").value, profile: $("modelProfile").value };
+    const request = { upload_id: upload.upload_id, source_language: "auto", target_language: $("targetLanguage").value, profile: state.profile.id };
     const job = await api("/api/jobs", { method: "POST", body: JSON.stringify(request) });
     submittingJob = false;
     state.uploadId = "";
@@ -396,7 +403,9 @@ function renderResult(job) {
     state.resultKey = key;
   }
   const completeness = job.audio_completeness;
-  const stats = job.translation_skipped ? [] : completeness ? [[completeness.recognized_dialogue, "句已识别可译对白"], [completeness.replaced_dialogue, "句已替换对白"]] : [[job.stats.translated, "句已翻译"]];
+  const preserved = completeness?.preserved_target_language || 0;
+  const stats = job.translation_skipped ? [] : completeness ? [[completeness.recognized_dialogue, "句已识别对白"], [completeness.replaced_dialogue, "句已替换对白"]] : [[job.stats.translated, "句已翻译"]];
+  if (preserved) stats.push([preserved, "句目标语言保留原声"]);
   if (!job.translation_skipped) {
     stats.push([job.stats.lip_edited, "句口型已编辑"]);
     if (job.stats.partial_lip_edited) stats.push([job.stats.partial_lip_edited, "句口型部分编辑"]);
@@ -411,7 +420,12 @@ function renderResult(job) {
   }));
   $("resultDisclaimer").textContent = job.translation_skipped
     ? `自动识别的主要语言已经是目标语言，本次未翻译或修改视频，已返回原片。${job.other_detected_languages?.length ? "识别到其他语言片段，也未进行逐句翻译。" : ""}`
-    : completeness ? `${completeness.recognized_dialogue === 0 ? "未检测到可译对白，不代表原片没有对白。" : completeness.unreplaced_ids.length ? "仍有已识别对白未替换，可在报告中查看。" : "已替换全部已识别可译对白。"}音乐、环境声和动物叫声等非对白不翻译。识别仍可能漏检，不能保证绝对无遗漏；请完整预览结果。` : "自动处理结果可能存在漏译、口型或音色偏差。建议下载前完整预览；保留原声的片段可在处理报告中查看。";
+    : completeness ? `${completeness.recognized_dialogue === 0 ? "未检测到可译对白，不代表原片没有对白。" : completeness.unreplaced_ids.length ? "仍有已识别对白未替换，可在报告中查看。" : preserved ? "需要翻译的对白已替换，已是目标语言的对白保留原声。" : "已替换全部已识别可译对白。"}音乐、环境声和动物叫声等非对白不翻译。识别仍可能漏检，不能保证绝对无遗漏；请完整预览结果。` : "自动处理结果可能存在漏译、口型或音色偏差。建议下载前完整预览；保留原声的片段可在处理报告中查看。";
+  const review = job.translation_review;
+  if (review?.status === "reviewed") {
+    $("resultDisclaimer").textContent += ` 整片译文审校已完成，修正 ${review.changed_ids.length} 句。`;
+    if (review.source_issues.length) $("resultDisclaimer").textContent += ` ${review.source_issues.length} 处原文识别存疑，详见处理报告。`;
+  }
   if (job.stats.audio_only || job.stats.partial_lip_edited) $("resultDisclaimer").textContent = "部分或全部对白只替换了音频，未完成对应画面的口型编辑；详见统计和处理报告。 " + $("resultDisclaimer").textContent;
   if (!job.translation_skipped && job.content_verification === "disabled") $("resultDisclaimer").textContent += " 未做 ASR 内容核验和成片语言核验；配音放入时间窗与音轨替换成功不代表台词内容已经验证。背景可能残留原语言对白。";
   if (!job.translation_skipped && job.duration_mode === "adaptive_video") $("resultDisclaimer").textContent += " 这份历史成片使用了画面变速，请检查接缝和背景音。";
@@ -454,7 +468,7 @@ async function bootstrap() {
     const data = await api("/api/bootstrap");
     state.csrf = data.csrf_token;
     state.limits = data.limits;
-    state.profiles = data.profiles;
+    state.profile = data.profiles.find(profile => profile.id === data.default_profile);
     Object.assign(languageNames, Object.fromEntries(data.languages.map(({ code, label }) => [code, label])));
     const target = $("targetLanguage").value || "en";
     $("targetLanguage").replaceChildren(...data.languages.map(({ code, label }) => {
@@ -464,15 +478,6 @@ async function bootstrap() {
       return option;
     }));
     $("targetLanguage").value = data.languages.some(({ code }) => code === target) ? target : "en";
-    const selected = state.profileSelected ? $("modelProfile").value : data.default_profile;
-    $("modelProfile").replaceChildren(...data.profiles.map((profile) => {
-      const option = document.createElement("option");
-      option.value = profile.id;
-      option.textContent = `${profile.label}${profile.available ? " · 当前路线" : " · 暂未就绪"}`;
-      option.disabled = !profile.available;
-      return option;
-    }));
-    $("modelProfile").value = selected;
     renderProfile();
     state.ready = true;
     const durationLimit = data.limits.max_duration_seconds > 0 ? `${data.limits.max_duration_seconds} 秒` : "不限制时长";
@@ -499,7 +504,6 @@ $("sourceVideo").addEventListener("loadedmetadata", () => {
 });
 $("sourceVideo").addEventListener("error", () => { if (state.file) $("fileMeta").textContent = `${formatBytes(state.file.size)} · 浏览器无法预览，提交后由服务器检查`; });
 $("targetLanguage").addEventListener("change", updateForm);
-$("modelProfile").addEventListener("change", () => { state.profileSelected = true; renderProfile(); updateForm(); });
 $("translateForm").addEventListener("submit", submit);
 $("cancelUpload").addEventListener("click", () => { state.canceledUpload = true; state.uploadXhr?.abort(); });
 $("cancelJob").addEventListener("click", async () => {

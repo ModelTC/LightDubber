@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from pathlib import Path
 
 import numpy as np
-from stages.speakers.model import load_face_encoder
-from stages.speakers.utils import unit_vector, write_json
+from stages.speakers.model import FaceEncoder, load_face_encoder
+from stages.speakers.utils import keyframe_indices, unit_vector, write_json
 
 def aggregate_embeddings(embeddings, weights=None):
     """Medoid-trim a track before averaging; a bad crop cannot dominate it."""
@@ -158,6 +159,29 @@ def candidate_indices(track, max_candidates=48):
     return ordered
 
 
+def read_track_crops(capture, track, indices, keyframes):
+    """Read in frame order, sharing GOP decoding and retaining only face crops."""
+    import cv2
+
+    position = int(capture.get(cv2.CAP_PROP_POS_FRAMES))
+    crops = {}
+    for index in sorted(indices, key=lambda index: track["frames"][index]):
+        frame_index = track["frames"][index]
+        keyframe = keyframes[bisect_right(keyframes, frame_index) - 1]
+        if frame_index < position - 1 or keyframe > position:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            position = frame_index
+        for decoded in range(position, frame_index + 1):
+            if not capture.grab():
+                raise ValueError(f"Cannot decode requested frame {decoded}")
+        ok, image = capture.retrieve()
+        if not ok:
+            raise ValueError(f"Cannot decode requested frame {frame_index}")
+        position = frame_index + 1
+        crops[index] = FaceEncoder.crop(image, track["bboxes"][index])
+    return crops
+
+
 def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_margin=0.05,
                      max_samples=12, max_candidates=48, threads=4, device="cpu"):
     """Return identity.json data from a 25-FPS video and detected face tracks."""
@@ -167,6 +191,7 @@ def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_marg
         raise ValueError("Need at least two samples and max_candidates >= max_samples")
     tracks = normalize_tracks(vision)
     encoder = load_face_encoder(model_dir, threads=threads, device=device)
+    keyframes = keyframe_indices(video, 25)
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
         raise ValueError(f"Cannot open working video: {video}")
@@ -177,23 +202,26 @@ def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_marg
     try:
         for track in tracks:
             embeddings, weights, samples, rejected = [], [], [], []
-            for index in candidate_indices(track, max_candidates):
-                frame_index = track["frames"][index]
-                # Adjacent crops are correlated; require a little temporal diversity.
-                if any(abs(frame_index - sample["frame"]) < 3 for sample in samples):
-                    continue
-                capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ok, image = capture.read()
-                if not ok:
-                    raise ValueError(f"Cannot decode requested frame {frame_index}")
-                embedding, quality = encoder.embed(image, track["bboxes"][index])
-                evidence = {"frame": frame_index, "bbox": track["bboxes"][index], **quality}
-                if embedding is None:
-                    rejected.append(evidence)
-                    continue
-                embeddings.append(embedding)
-                weights.append(quality["weight"])
-                samples.append(evidence)
+            indices = candidate_indices(track, max_candidates)
+            for start in range(0, len(indices), max_samples):
+                batch = indices[start:start + max_samples]
+                crops = read_track_crops(capture, track, batch, keyframes)
+                for index in batch:
+                    frame_index = track["frames"][index]
+                    # Adjacent crops are correlated; require a little temporal diversity.
+                    if any(abs(frame_index - sample["frame"]) < 3 for sample in samples):
+                        continue
+                    embedding, quality = encoder.embed(crops[index])
+                    evidence = {"frame": frame_index, "bbox": track["bboxes"][index], **quality}
+                    if embedding is None:
+                        rejected.append(evidence)
+                        continue
+                    embeddings.append(embedding)
+                    weights.append(quality["weight"])
+                    samples.append(evidence)
+                    if len(samples) >= max_samples:
+                        break
+                del crops
                 if len(samples) >= max_samples:
                     break
             embedding, quality = aggregate_embeddings(embeddings, weights)

@@ -1,0 +1,240 @@
+#toggle-library,
+.library-backdrop {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  button {
+    -webkit-tap-highlight-color: #b4e47a25;
+  }
+  #node-search,
+  #inspector-content input,
+  #inspector-content select,
+  #inspector-content textarea {
+    font-size: 16px;
+  }
+  .app-header {
+    height: 102px;
+    display: grid;
+    grid-template-columns: 52px 56px 28px 28px minmax(0, 1fr);
+    grid-template-rows: 36px 42px;
+    gap: 6px 4px;
+    padding: 8px 10px;
+  }
+  .app-header .brand {
+    grid-column: 1 / 4;
+    grid-row: 1;
+    min-width: 0;
+    gap: 6px;
+    font-size: 14px;
+  }
+  .brand img {
+    width: 24px;
+    height: 24px;
+  }
+  .brand span {
+    display: inline;
+  }
+  .brand b,
+  .header-spacer,
+  .header-divider,
+  .save-status {
+    display: none;
+  }
+  .workspace-switch {
+    grid-column: 4 / 6;
+    grid-row: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    justify-content: flex-end;
+  }
+  .workspace-switch select {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    padding: 7px 2px;
+    font-size: 12px;
+  }
+  .workspace-switch .icon-btn {
+    width: 28px;
+    height: 36px;
+  }
+  #toggle-library,
+  #save-workflow,
+  #import-workflow,
+  #export-workflow,
+  #run-workflow,
+  #cancel-run {
+    grid-row: 2;
+    min-width: 0;
+    width: 100%;
+    height: 42px;
+    padding: 5px 4px;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  #toggle-library {
+    grid-column: 1;
+    display: inline-flex;
+    border-color: #3d5443;
+  }
+  #toggle-library[aria-expanded='true'] {
+    background: #344c3b;
+    color: var(--accent);
+  }
+  #save-workflow {
+    grid-column: 2;
+    display: inline-flex;
+  }
+  #save-workflow:not(:disabled) {
+    color: var(--accent);
+    background: #2c3c2d;
+    border-color: #536c45;
+  }
+  #import-workflow {
+    grid-column: 3;
+  }
+  #export-workflow {
+    grid-column: 4;
+  }
+  #run-workflow,
+  #cancel-run {
+    grid-column: 5;
+  }
+  .app-header .icon {
+    width: 16px;
+    height: 16px;
+  }
+  .workspace {
+    height: calc(100dvh - 102px);
+  }
+  .library {
+    display: none;
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(280px, calc(100% - 44px));
+    z-index: 9;
+    box-shadow: 12px 0 34px #0006;
+  }
+  .library-open .library {
+    display: flex;
+  }
+  .library-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    background: #07100ba8;
+  }
+  .library-open .library-backdrop {
+    display: block;
+  }
+  .library-heading {
+    padding: 18px 16px 12px;
+  }
+  .library-node {
+    min-height: 48px;
+    padding: 9px;
+  }
+  .library-node small {
+    display: block;
+  }
+  .library-node .node-symbol {
+    width: 23px;
+    height: 23px;
+  }
+  .library-label {
+    font-size: 13px !important;
+  }
+  .library-bottom .button {
+    min-height: 40px;
+    font-size: 12px;
+    padding: 7px 10px;
+  }
+  .library-bottom {
+    padding: 8px 10px;
+  }
+  .search-box {
+    margin: 0 12px 15px;
+  }
+  .search-box kbd {
+    display: none;
+  }
+  .canvas-shell {
+    width: 100%;
+  }
+  .canvas-heading {
+    gap: 10px;
+    padding: 14px;
+  }
+  .canvas-heading > div {
+    min-width: 0;
+  }
+  .workflow-name {
+    width: 100%;
+    max-width: none;
+    font-size: 13px;
+  }
+  .run-state {
+    flex: none;
+    max-width: 100px;
+    font-size: 10px;
+  }
+  .canvas-controls .icon-btn {
+    height: 36px;
+    min-height: 36px;
+    width: 32px;
+  }
+  .history-controls .icon-btn {
+    width: 32px;
+  }
+  .canvas-footer {
+    left: 10px;
+    right: 10px;
+  }
+  .empty-canvas {
+    width: min(300px, calc(100% - 28px));
+  }
+  .inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 100%;
+    box-shadow: -15px 0 40px #0008;
+  }
+  .inspector.expanded {
+    inset: 8px;
+    width: auto;
+  }
+  .inspector-header {
+    padding: 14px 12px;
+    gap: 8px;
+  }
+  .inspector-header > div {
+    overflow-wrap: anywhere;
+  }
+  .inspector-header .icon-btn {
+    width: 32px;
+    height: 40px;
+  }
+  .inspector-content {
+    padding: 16px 12px;
+  }
+  .inspector-footer {
+    padding: 10px;
+    gap: 5px;
+  }
+  .inspector-footer .button,
+  .inspector-footer .icon-btn {
+    min-height: 40px;
+  }
+  .button {
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+  .help-dialog {
+    width: calc(100% - 24px);
+    padding: 18px;
+  }
+}

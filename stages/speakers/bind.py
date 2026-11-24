@@ -9,10 +9,11 @@ from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
 
+from stages.recognition.mixed_language import split_dialogue_languages
 from stages.speakers.utils import write_json
 
-SPEAKER_TURN_MERGE_POLICY = "continuous_same_speaker_v3"
-VISUAL_BINDING_POLICY = "word_anchored_visual_v8_acoustic_cross_shot"
+SPEAKER_TURN_MERGE_POLICY = "continuous_same_speaker_v6"
+VISUAL_BINDING_POLICY = "word_anchored_visual_v13_independent_voice_conflicts"
 NONLINGUISTIC_CALL = re.compile(
     r"(?:汪{2,}|喵{2,}|咩{2,}|呱{2,}|嘎{2,}|嗷{2,}|哈{2,}|呵{2,}|咳{2,}|"
     r"(?:woof){2,}|(?:meow){2,}|(?:ha){2,}|(?:cough){2,})"
@@ -100,7 +101,7 @@ def speech_turns(audio):
             text = words_text(group)
             result.append({"start": group[0]["start"], "end": group[-1]["end"], "text": text,
                            "speaker_id": primary, "speaker_ids": speakers, "words": deepcopy(group),
-                           "source_asr_text": segment["text"],
+                           "source_asr_text": segment["text"], "source_language": segment.get("source_language"),
                            "asr_confidence": segment.get("asr_confidence", {}),
                            "untimed_words": deepcopy([word for word in words if word not in timed])})
     return result
@@ -228,6 +229,55 @@ def bind_cross_shot_turn(turn, shot_intervals, frames, fps, speakers, eligible_p
     return piece
 
 
+def visual_voice_conflict(turn, turns, frames, fps):
+    """Reject a brief face match contradicted by independent voice/face evidence.
+
+    A diarization label can span several characters, and a character can have
+    several labels. Neither alone is a conflict. Require both a different voice
+    established on this face and this voice established on other faces. Strong
+    sustained local mouth motion takes precedence over acoustic clustering.
+    """
+    person = turn["visual_person_id"]
+    voices = turn["speaker_ids"]
+    if person is None or len(voices) != 1 or sustained_visual_anchor(turn, person, frames, fps):
+        return None
+    voice = voices[0]
+    face_votes, voice_votes = defaultdict(float), defaultdict(float)
+    face_turns, voice_turns = defaultdict(int), defaultdict(int)
+    for other in turns:
+        if (not other["human_speech"] or len(other["speaker_ids"]) != 1
+                or min(turn["end"], other["end"]) > max(turn["start"], other["start"])):
+            continue
+        evidence = other["evidence"]
+        if not evidence:
+            continue
+        top = evidence[0]
+        runner_up = evidence[1]["support"] if len(evidence) > 1 else 0.
+        if (not strong_visual_evidence(top) or top["support"] - runner_up < .25
+                or other["end"] - other["start"] < .4):
+            continue
+        weight = top["support"] * (other["end"] - other["start"])
+        other_voice, other_person = other["speaker_ids"][0], top["person_id"]
+        if other_person == person:
+            face_votes[other_voice] += weight
+            face_turns[other_voice] += 1
+        if other_voice == voice:
+            voice_votes[other_person] += weight
+            voice_turns[other_person] += 1
+    if not face_votes or not voice_votes:
+        return None
+    dominant = max(face_votes, key=face_votes.get)
+    face_purity = face_votes[dominant] / sum(face_votes.values())
+    outside_weight = sum(weight for face, weight in voice_votes.items() if face != person)
+    outside_turns = sum(count for face, count in voice_turns.items() if face != person)
+    if (dominant == voice or face_turns[dominant] < 2 or outside_turns < 2
+            or face_purity < .75 or outside_weight / sum(voice_votes.values()) < .75):
+        return None
+    return {"candidate_person_id": person, "acoustic_speaker_id": voice,
+            "face_voice_votes": dict(face_votes), "voice_person_votes": dict(voice_votes),
+            "independent_face_turns": dict(face_turns), "independent_voice_turns": dict(voice_turns)}
+
+
 def visual_speech_turns(turns, frames, shots, fps, speakers, eligible_people):
     """A voice cluster may belong to several on-screen characters; bind locally."""
     result = []
@@ -300,6 +350,10 @@ def visual_speech_turns(turns, frames, shots, fps, speakers, eligible_people):
 
     merged = []
     for turn in result:
+        conflict = visual_voice_conflict(turn, turns, frames, fps)
+        if conflict is not None:
+            turn.update(visual_person_id=None, visual_assignment="independent_acoustic_visual_conflict",
+                        binding_conflict=conflict)
         previous = merged[-1] if merged else None
         compatible_voice = previous is not None and (previous["speaker_ids"] == turn["speaker_ids"] or (
             len(previous["speaker_ids"]) <= 1 and len(turn["speaker_ids"]) <= 1 and
@@ -307,6 +361,7 @@ def visual_speech_turns(turns, frames, shots, fps, speakers, eligible_people):
             previous["source_asr_text"] == turn["source_asr_text"]))
         merge = (previous is not None and turn["visual_person_id"] is not None and
                  previous["visual_person_id"] == turn["visual_person_id"] and
+                 previous.get("source_language") == turn.get("source_language") and
                  compatible_voice and len(turn["speaker_ids"]) <= 1 and
                  previous["human_speech"] and turn["human_speech"] and
                  0 <= turn["start"] - previous["end"] <= .5 and turn["end"] - previous["start"] <= 12 and
@@ -328,7 +383,46 @@ def speaker_turn_merge_policy(max_gap=.8, max_duration=15.):
     if not math.isfinite(max_gap) or not math.isfinite(max_duration) or max_gap < 0 or max_duration <= 0:
         raise ValueError("Speaker-turn gap must be nonnegative and duration must be positive")
     return {"policy": SPEAKER_TURN_MERGE_POLICY, "max_gap_seconds": max_gap,
-            "max_duration_seconds": max_duration, "cross_shot": "unfinished_bound_visual_only"}
+            "max_duration_seconds": max_duration, "cross_shot": "confirmed_person_or_anchored_voice"}
+
+
+def ends_sentence(row):
+    return bool(re.search(r"[。！？.!?][\"'”’）)]*\s*$", row["text"]))
+
+
+def repaired_sentence_edge(left, right):
+    """Identify timing edges that divide a continuing ASR sentence."""
+    if ends_sentence(left):
+        return False
+    source = left.get("source_asr_text", "")
+    joined = "".join((left["text"] + right["text"]).split())
+    if source and source == right.get("source_asr_text") and joined in "".join(source.split()):
+        return True
+    edge_words = left["words"][-1:] + right["words"][:1]
+    return any(word.get("alignment_method") == "local_forced_alignment"
+               and word["end"] - word["start"] <= .12 for word in edge_words)
+
+
+def strong_visual_evidence(item):
+    return item["support"] >= .25 and item["frame_coverage"] >= .25 and item["positive_fraction"] >= .6
+
+
+def continuation_anchor(parts):
+    if any(part.get("binding_conflict") for part in parts):
+        return None
+    people = {part["person_id"] for part in parts if part["person_id"] is not None}
+    if len(people) != 1:
+        return None
+    person = next(iter(people))
+    if any(evidence["person_id"] != person and strong_visual_evidence(evidence)
+           for part in parts for evidence in part.get("binding_evidence", [])):
+        return None
+    anchors = [(evidence["support"], part)
+               for part in parts if part["person_id"] == person and part["status"] == "bound"
+               and part["speaker_id"] == f"visual__{person}"
+               for evidence in part.get("binding_evidence", [])
+               if evidence["person_id"] == person and strong_visual_evidence(evidence)]
+    return max(anchors, key=lambda entry: entry[0])[1] if anchors else None
 
 
 def merge_speaker_turns(plan, max_gap=.8, max_duration=15.):
@@ -344,7 +438,7 @@ def merge_speaker_turns(plan, max_gap=.8, max_duration=15.):
             return None
         if row["person_id"] is None and row["speaker_id"] not in acoustic:
             return None
-        return row["speaker_id"], row["person_id"]
+        return row["speaker_id"], row["person_id"], row.get("source_language")
 
     def shot(row):
         return next((item["id"] for item in plan["shots"] if
@@ -369,29 +463,69 @@ def merge_speaker_turns(plan, max_gap=.8, max_duration=15.):
         incoming_voices = acoustic_ids(row)
         compatible_voice = (len(known_voices) <= 1 and
                             (not known_voices or not incoming_voices or known_voices == incoming_voices))
-        cross_shot_continuation = (previous and not same_shot and bound_visual(previous[-1]) and
-                                   bound_visual(row) and
-                                   not re.search(r"[。！？.!?][\"'”’）)]*\s*$", previous[-1]["text"]))
+        audible_continuation = (previous and previous[-1]["person_id"] is None and row["person_id"] is None
+                                and len(known_voices) == 1 and known_voices == incoming_voices
+                                and not ends_sentence(previous[-1])
+                                and not any(strong_visual_evidence(evidence) for part in (previous[-1], row)
+                                            for evidence in part.get("binding_evidence", ())))
+        cross_shot_continuation = previous and (bound_visual(previous[-1]) and bound_visual(row) or
+                                                plan.get("speakers", {}).get(row["speaker_id"], {}).get("status") == "bound"
+                                                or audible_continuation)
+        gap_limit = max_gap + (1 / fps if previous and repaired_sentence_edge(previous[-1], row) else 0.)
         if (previous and key is not None and speaker(previous[-1]) == key and
                 compatible_voice and (same_shot or cross_shot_continuation) and
                 row["id"] not in overlapping and previous[-1]["id"] not in overlapping and
-                0 <= row["start"] - previous[-1]["end"] <= max_gap + 1e-9 and
+                0 <= row["start"] - previous[-1]["end"] <= gap_limit + 1e-9 and
                 row["end"] - previous[0]["start"] <= max_duration + 1e-9):
             previous.append(row)
         else:
             groups.append([row])
+    joined = []
+    for group in groups:
+        while joined:
+            previous = joined[-1]
+            parts = previous + group
+            repaired = repaired_sentence_edge(previous[-1], group[0])
+            voices_before = set().union(*(acoustic_ids(part) for part in previous))
+            voices_after = set().union(*(acoustic_ids(part) for part in group))
+            voices = voices_before | voices_after
+            same_known_voice = (len(voices) == 1 and bool(voices_before & voices_after) and
+                                plan.get("speakers", {}).get(next(iter(voices)), {}).get("status")
+                                != "ambiguous_visual_identity")
+            unfinished = repaired and not any(ends_sentence(part) for part in parts[:-1])
+            gap = group[0]["start"] - previous[-1]["end"]
+            if (not (same_known_voice or unfinished) or len(voices) > 1
+                    or len({part.get("source_language") for part in parts}) > 1
+                    or not all(part["human_speech"] and len(part["speaker_ids"]) == 1 and part["id"] not in overlapping
+                               for part in parts)
+                    or not 0 <= gap <= max_gap + (1 / fps if repaired else 0.) + 1e-9
+                    or parts[-1]["end"] - parts[0]["start"] > max_duration + 1e-9
+                    or continuation_anchor(parts) is None):
+                break
+            joined.pop()
+            group = parts
+        joined.append(group)
+
     merged = []
-    for parts in groups:
+    for parts in joined:
         row = deepcopy(parts[0])
         row["source_parts"] = parts
         if len(parts) > 1:
-            row.update(end=parts[-1]["end"], text=" ".join(part["text"].strip() for part in parts),
+            row.update(end=parts[-1]["end"], text=words_text([{"text": part["text"]} for part in parts]),
                        words=deepcopy([word for part in parts for word in part["words"]]),
-                       source_asr_text=" ".join(dict.fromkeys(part["source_asr_text"] for part in parts)),
+                       source_asr_text=words_text([{"text": text} for text in dict.fromkeys(
+                           part["source_asr_text"] for part in parts)]),
                        untimed_words=deepcopy([word for part in parts for word in part.get("untimed_words", [])]),
                        track_ids=list(dict.fromkeys(track for part in parts for track in part["track_ids"])),
                        asr_confidence={"backend": "source_turn_group", "source_ids": [part["id"] for part in parts]},
                        binding_evidence=[], assignment_source="continuous_same_speaker_from_source_parts")
+            if any(part["person_id"] is None for part in parts):
+                anchor = continuation_anchor(parts)
+                if anchor is not None:
+                    row.update(person_id=anchor["person_id"], status=anchor["status"],
+                               speaker_id=anchor["speaker_id"], speaker_ids=anchor["speaker_ids"],
+                               speaker_identity_source=anchor["speaker_identity_source"],
+                               assignment_source="supported_speaker_continuation")
             acoustic = list(dict.fromkeys(speaker for part in parts for speaker in part.get("acoustic_speaker_ids", part["speaker_ids"])))
             row.update(acoustic_speaker_ids=acoustic, acoustic_speaker_id=acoustic[0] if len(acoustic) == 1 else None)
             if len({shot(part) for part in parts}) > 1 or any(shot(part) is None for part in parts):
@@ -409,11 +543,13 @@ def merge_speaker_turns(plan, max_gap=.8, max_duration=15.):
     return result
 
 
-def build_plan(vision, identity, audio_candidates, mode="speaker_visual", merge_turns=False, merge_gap=.8, merge_duration=15.):
+def build_plan(vision, identity, audio_candidates, mode="speaker_visual", merge_turns=False, merge_gap=.8,
+               merge_duration=15., preserve_target_language=None):
     if mode != "speaker_visual":
         raise ValueError("Only speaker_visual fusion is supported")
     frames = frame_evidence(vision, identity)
-    assessed = [assess_audio(audio, frames, vision["fps"], mode) for audio in audio_candidates]
+    assessed = [assess_audio(split_dialogue_languages(audio) if preserve_target_language else audio,
+                             frames, vision["fps"], mode) for audio in audio_candidates]
     best = max(assessed, key=lambda candidate: candidate["selection_score"])
     mapping, identities = identity_map(identity)
     tracks = [{**track,
@@ -447,6 +583,11 @@ def build_plan(vision, identity, audio_candidates, mode="speaker_visual", merge_
                            "untimed_words": turn.get("untimed_words", []),
                            "words": turn.get("words", [])})
         row = utterances[-1]
+        if turn.get("source_language"):
+            row.update(source_language=turn["source_language"],
+                       requires_translation=turn["source_language"] != preserve_target_language)
+        if "binding_conflict" in turn:
+            row["binding_conflict"] = turn["binding_conflict"]
         if "binding_recoveries" in turn:
             row["binding_recoveries"] = turn["binding_recoveries"]
         if turn.get("cross_shot_translation_unit"):
@@ -483,11 +624,14 @@ def build_plan(vision, identity, audio_candidates, mode="speaker_visual", merge_
                             "selection_rule": "visual_consistency * evidence_coverage - 0.005 * extra_clusters",
                             "human_speech_filter": "ASR evidence; nonlinguistic sounds and mixed sources are not perfectly classified"}}
     plan["diagnostics"]["visual_binding_policy"] = VISUAL_BINDING_POLICY
+    if any(row["human_speech"] and row.get("requires_translation") is False for row in utterances):
+        plan["diagnostics"]["preserved_target_language"] = preserve_target_language
     return merge_speaker_turns(plan, merge_gap, merge_duration) if merge_turns else plan
 
 
 def run_stage(*, vision, identity, audio, output, mode="speaker_visual", merge_speaker_turns=False,
-              speaker_turn_max_gap_seconds=.8, speaker_turn_max_seconds=15., overwrite=False):
+              speaker_turn_max_gap_seconds=.8, speaker_turn_max_seconds=15., overwrite=False,
+              preserve_target_language=None):
     output = Path(output)
     if output.exists() and not overwrite:
         raise FileExistsError(output)
@@ -499,7 +643,8 @@ def run_stage(*, vision, identity, audio, output, mode="speaker_visual", merge_s
     if len({audio.get("audio_sha256") for audio in candidates}) > 1:
         raise ValueError("Audio candidates must analyze the same waveform")
     plan = build_plan(json.loads(Path(vision).read_text()), json.loads(Path(identity).read_text()), candidates, mode,
-                      merge_speaker_turns, speaker_turn_max_gap_seconds, speaker_turn_max_seconds)
+                      merge_speaker_turns, speaker_turn_max_gap_seconds, speaker_turn_max_seconds,
+                      preserve_target_language=preserve_target_language)
     write_json(output, plan)
     summary = {"selected_audio_backend": plan["selected_audio_backend"],
                "utterances": [{key: item[key] for key in ("id", "start", "end", "text", "speaker_id", "person_id", "face_detection_frame_coverage")} for item in plan["utterances"]]}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-import warnings
+from itertools import islice
 from functools import partial
 from pathlib import Path
 
@@ -30,28 +30,26 @@ def _scene_list(video_path, total_frames, threshold, min_scene_len):
 
 
 def detect_faces(video_path, frame_dir, device, scale, confidence, minimum_size,
-                 detections=None, checkpoint=None, *, weights):
+                 detections=None, checkpoint=None, *, weights, batch_size=4):
     detector = load_s3fd(weights, device)
     detections = list(detections or [])
     try:
         with AnalysisFrames(video_path, frame_dir, start=len(detections)) as frames:
-            for index, image in frames:
-                height, width = image.shape[:2]
-                with warnings.catch_warnings():
-                    warnings.filterwarnings("ignore", message="An output with one or more elements was resized.*",
-                                            category=UserWarning, module=r"stages\.speakers\.models\.s3fd\.utils")
-                    boxes = detector.detect_faces(image, conf_th=confidence, scales=[scale])
-                current = []
-                for box in boxes:
-                    x1, y1, x2, y2, score = map(float, box)
-                    clipped = [max(0.0, x1), max(0.0, y1), min(float(width), x2), min(float(height), y2)]
-                    if min(clipped[2] - clipped[0], clipped[3] - clipped[1]) >= minimum_size:
-                        current.append({"bbox": clipped, "confidence": score})
-                detections.append(current)
-                if checkpoint and len(detections) % 100 == 0:
-                    checkpoint(detections)
-                if index % 50 == 0:
-                    LOG.info("Detected frame %d: %d faces", index, len(current))
+            while batch := list(islice(frames, batch_size)):
+                predictions = detector.detect_batch([image for _, image in batch], conf_th=confidence, scales=[scale])
+                for (index, image), boxes in zip(batch, predictions):
+                    height, width = image.shape[:2]
+                    current = []
+                    for box in boxes:
+                        x1, y1, x2, y2, score = map(float, box)
+                        clipped = [max(0.0, x1), max(0.0, y1), min(float(width), x2), min(float(height), y2)]
+                        if min(clipped[2] - clipped[0], clipped[3] - clipped[1]) >= minimum_size:
+                            current.append({"bbox": clipped, "confidence": score})
+                    detections.append(current)
+                    if checkpoint and len(detections) % 100 == 0:
+                        checkpoint(detections)
+                    if index % 50 == 0:
+                        LOG.info("Detected frame %d: %d faces", index, len(current))
     finally:
         if checkpoint:
             checkpoint(detections)

@@ -1,19 +1,22 @@
 """Recognition language, waveform, alignment, and transcript helpers."""
 
 import gc
-import json
 import re
-import subprocess
-import wave
 from difflib import SequenceMatcher
-from pathlib import Path
+from itertools import groupby
 
 from runtime.languages import LANGUAGES
+from stages.recognition.mixed_language import _script
 
 SAMPLE_RATE = 16000
-ASR_POLICY = "full_audio_qwen_alignment_v10"
+ASR_POLICY = "full_audio_qwen_alignment_v14"
+WORD_GAP_SECONDS = .7
 WINDOW_SECONDS = 25
 OVERLAP_SECONDS = 2
+MIXED_PREFIX_SECONDS = 9.5
+SENTENCE_END = re.compile(r"[。！？.!?]+[\"'”’」）)]*\s*")
+TERMINAL_PUNCTUATION = re.compile(r"[。！？.!?][\"'”’」）)]*\s*$")
+TRANSCRIPT_TOKEN = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
 
 
 def detected_language(value):
@@ -40,7 +43,43 @@ def transcript_language(text, detected):
     return detected
 
 
+def speech_scripts(text):
+    """Require a phrase-sized run so isolated names do not indicate a language switch."""
+    def script(token):
+        value = _script(token)
+        return "cjk" if value in {"han", "kana"} else value
+
+    result = set()
+    for value, tokens in groupby(TRANSCRIPT_TOKEN.findall(text), key=script):
+        if value in {"cjk", "hangul"} and sum(map(len, tokens)) >= 4:
+            result.add(value)
+        elif value in {"latin", "cyrillic"} and sum(1 for _ in tokens) >= 3:
+            result.add(value)
+    return result
+
+
+def missing_mixed_prefix(transcript, probe):
+    """Find a missing full sentence before the long transcript's shared opening."""
+    def normalized(text):
+        return "".join(char for char in text.casefold() if char.isalnum())
+
+    opening = SENTENCE_END.split(transcript, maxsplit=1)[0]
+    anchor = normalized(opening)[:18]
+    anchor_scripts = speech_scripts(opening)
+    if len(anchor) < 8 or len(anchor_scripts) != 1:
+        return ""
+    for boundary in SENTENCE_END.finditer(probe):
+        if normalized(probe[boundary.end():]).startswith(anchor):
+            prefix = probe[:boundary.end()].strip()
+            prefix_scripts = speech_scripts(prefix)
+            if len(prefix_scripts) == 1 and prefix_scripts.isdisjoint(anchor_scripts):
+                return prefix
+            break
+    return ""
+
+
 def dominant_language(clips):
+    """Return the default source language and a count for each recognized window language."""
     counts = {code: 0 for code in LANGUAGES}
     for _, _, transcript, language in clips:
         units = (sum(character.isalnum() for character in transcript) if language in {"zh", "ja", "ko"}
@@ -48,10 +87,7 @@ def dominant_language(clips):
         counts[language] += max(1, units)
     if not any(counts.values()):
         raise ValueError("Could not detect a source language: no speech was recognized")
-    selected = max(counts, key=counts.get)
-    if sum(count for code, count in counts.items() if code != selected) > .2 * sum(counts.values()):
-        raise ValueError("Mixed source languages were detected; this route needs one source language per video")
-    return selected, counts
+    return max(counts, key=counts.get), counts
 
 
 def release(torch, device):
@@ -63,10 +99,10 @@ def release(torch, device):
 def read_mono(path):
     import soundfile as sf
 
-    waveform, rate = sf.read(path, dtype="float32", always_2d=True)
-    if rate != SAMPLE_RATE or waveform.shape[1] != 1:
-        raise ValueError("Modern audio analysis expects 16kHz mono WAV")
-    return waveform[:, 0]
+    with sf.SoundFile(path) as audio:
+        if (audio.samplerate, audio.channels, audio.subtype) != (SAMPLE_RATE, 1, "PCM_16"):
+            raise ValueError("Source audio must be 16kHz mono PCM16 WAV")
+        return audio.read(dtype="float32")
 
 
 def punctuated_words(words, transcript):
@@ -100,12 +136,19 @@ def anchored_words(words, transcript):
     anchored[0]["word"] = "".join(word["word"] for word in words[:anchors[0]]) + anchored[0]["word"]
     for position, (left, right) in enumerate(zip(anchors, anchors[1:])):
         zero_words = words[left + 1:right]
+        if not zero_words:
+            continue
         cost = sum(abs(words[right]["start"] - word["start"]) for word in zero_words)
         best_cost, best_cut = cost, 0
         for cut, word in enumerate(zero_words, 1):
             cost += abs(word["start"] - words[left]["end"]) - abs(words[right]["start"] - word["start"])
             if cost <= best_cost:  # At equal distances, retain the previous anchor.
                 best_cost, best_cut = cost, cut
+        # A terminal mark belongs to its own sentence even when its word has no duration.
+        sentence_cuts = [i for i, word in enumerate(words[left:right])
+                         if TERMINAL_PUNCTUATION.search(word["word"])]
+        if len(sentence_cuts) == 1 and words[right]["start"] - words[left]["end"] > WORD_GAP_SECONDS:
+            best_cut = sentence_cuts[0]
         anchored[position]["word"] += "".join(word["word"] for word in zero_words[:best_cut])
         anchored[position + 1]["word"] = ("".join(word["word"] for word in zero_words[best_cut:]) +
                                           anchored[position + 1]["word"])
@@ -122,10 +165,10 @@ def sentence_segments(words, transcript):
         same_repair = previous is not None and repair is not None and repair == previous.get("alignment_repair")
         repeated = same_repair and word["word"].strip().casefold() == previous["word"].strip().casefold()
         if (previous is None or (groups[-1]["closed"] and not repeated) or
-                (word["start"] - previous["end"] > .7 and not same_repair)):
+                (word["start"] - previous["end"] > WORD_GAP_SECONDS and not same_repair)):
             groups.append({"words": [], "closed": False})
         groups[-1]["words"].append(word)
-        groups[-1]["closed"] = bool(re.search(r"[。！？.!?][\"'”’）)]*\s*$", word["word"]))
+        groups[-1]["closed"] = bool(TERMINAL_PUNCTUATION.search(word["word"]))
     segments = []
     for group in groups:
         items = group["words"]
@@ -195,30 +238,6 @@ def merge_window_words(previous, incoming, window_start, previous_window_end):
     # Disagreeing transcripts have no lexical seam; keep whole words on either side.
     return ([word for word in previous if (word["start"] + word["end"]) / 2 <= midpoint] +
             [word for word in incoming if (word["start"] + word["end"]) / 2 > midpoint]), "timestamp_boundary"
-
-
-def write_json(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    temporary.replace(path)
-
-
-def source_audio(*, audio, output, video=None):
-    if audio:
-        path = Path(audio).resolve()
-    else:
-        path = Path(output).resolve().parent / "work/audio_16k.wav"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-n", "-i", video,
-                            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(path)], check=True)
-    with wave.open(str(path)) as waveform:
-        if (waveform.getframerate(), waveform.getnchannels(), waveform.getsampwidth()) != (16000, 1, 2):
-            raise ValueError("Source audio must be 16kHz mono PCM16 WAV")
-        duration = waveform.getnframes() / 16000
-    return path, duration
 
 
 def label_words(asr, diarization):

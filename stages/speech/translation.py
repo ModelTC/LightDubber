@@ -1,0 +1,223 @@
+"""Prompts for translating a speaker turn within its source time window."""
+
+import json
+
+from runtime.languages import LANGUAGES
+from stages.speech.model import dialogue_context
+from stages.speech.timing import CJK, available_seconds, natural_duration_bounds, unit_budget
+
+
+CLAUSE_PAUSE_MARKER = "<pause>"
+SOURCE_SCOPE = (
+    "Translate only the supplied source line or source segments. Use surrounding dialogue only to "
+    "resolve references, tone, and word meaning. Each translation must contain only the meaning "
+    "expressed in its own source segment. Keep unfinished sentences unfinished: a trailing comma "
+    "or suspended clause must not acquire its conclusion from the following line. Do not move, "
+    "repeat, or anticipate another segment's content. Timing targets never justify adding a "
+    "conclusion, explanation, fact, or filler. Earlier translation drafts may be wrong; "
+    "remove any content absent from the current source before adjusting their duration."
+)
+SPOKEN_FLOW = (
+    "Use connected, idiomatic spoken phrasing. Keep closely related thoughts together with natural "
+    "clauses and punctuation. Avoid turning them into a string of short standalone sentences or "
+    "adding ellipses. Preserve genuine questions, emphatic reactions, and marked source pauses."
+)
+
+
+def clause_timing_hint(record):
+    anchors = record.get("clause_anchors")
+    if not anchors:
+        return ""
+    parts = {part["id"]: part["text"] for part in record.get("source_parts", ())}
+    next_clauses = [{
+        "source_begins_with": anchor.get("source_begins_with") or parts[anchor["next_part_id"]],
+        "starts_at_seconds": round(anchor["onset_seconds"] - record["start"], 2),
+    } for anchor in anchors]
+    return (
+        f"Keep the full turn coherent. Preserve one {CLAUSE_PAUSE_MARKER} placeholder immediately "
+        "before the translation of each following source clause, in the given order. "
+        "The placeholder marks the pause and will be removed before speaking. "
+        f"Clause starts within the turn: {json.dumps(next_clauses, ensure_ascii=False)}\n"
+    )
+
+
+def anchored_source_clauses(record):
+    """Split the original text only at the source boundaries identified on the waveform."""
+    anchors = record.get("clause_anchors")
+    if not anchors:
+        return []
+    text = record["text"]
+    parts = record.get("source_parts") or [record]
+    offsets, end = {}, 0
+    for part in parts:
+        start = text.find(part["text"], end)
+        if start < 0:
+            return []
+        end = start + len(part["text"])
+        offsets[part["id"]] = (start, end)
+    boundaries = [0]
+    for anchor in anchors:
+        start, end = offsets[anchor.get("next_part_id", record["id"])]
+        if suffix := anchor.get("source_begins_with"):
+            start = text.find(suffix, max(start, boundaries[-1] + 1), end)
+        if start <= boundaries[-1]:
+            return []
+        boundaries.append(start)
+    return [text[left:right].strip() for left, right in zip(boundaries, [*boundaries[1:], len(text)])]
+
+
+
+def flat_translation_format(count):
+    example = json.dumps([f"segment {index + 1} translation" for index in range(count)])
+    return (f"Return one flat JSON array of exactly {count} non-empty strings: {example}. "
+            "Do not nest arrays or return objects.")
+
+
+def anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback=""):
+    target = LANGUAGES[target_language]
+    return (
+        f"Context (for reference only):\n{context}\n\n"
+        f"The original line lasts {record['end'] - record['start']:.2f} seconds. The following segments "
+        f"belong to a single speaker, separated at existing pauses. Translate them from {LANGUAGES[source_language]} "
+        f"into {target}, in the same order. {SOURCE_SCOPE} Preserve questions, "
+        "address the right listener, and convey who did what. Keep an outcome stated in the current source even when it "
+        "must be brief. Resolve slang and indirect forms of address to their actual role or meaning. "
+        f"Do not invent a named or gendered person for an omitted object. Return exactly {len(clauses)} "
+        "translated strings as a JSON array, natural together, preserving each source segment's meaning and sentence boundary.\n"
+        f"{feedback}Source segments: {json.dumps(clauses, ensure_ascii=False)}\n"
+        "Keep the time relation and completed result, even in reported speech. A natural impersonal phrase "
+        "can avoid guessing an object.\n"
+        f"{flat_translation_format(len(clauses))}"
+    )
+
+
+def timed_translated_text(record, response):
+    """Return one speakable turn and its clauses when every source pause has a counterpart."""
+    body = response.strip()
+    if body.startswith("```") and body.endswith("```"):
+        body = body.partition("\n")[2][:-3].strip()
+    if record.get("clause_anchors") and body.startswith("["):
+        parts = json.loads(body)
+        if not isinstance(parts, list) or not all(isinstance(part, str) and part.strip() for part in parts):
+            raise ValueError("Expected translated dialogue strings")
+        parts = [part.strip() for part in parts]
+    else:
+        parts = [part.strip() for part in body.split(CLAUSE_PAUSE_MARKER)]
+    text = " ".join(part for part in parts if part)
+    if not text:
+        raise ValueError("Translation returned no spoken text")
+    anchors = record.get("clause_anchors", ())
+    clauses = parts if anchors and len(parts) == len(anchors) + 1 and all(parts) else []
+    return text, clauses
+
+
+def _spoken_unit(language):
+    return "spoken characters" if language in CJK else "spoken words"
+
+
+def _natural_timing(record, target_language):
+    original = record["end"] - record["start"]
+    available = available_seconds(record)
+    natural_min, natural_max = natural_duration_bounds(record)
+    target = min(original, available)
+    return {
+        "source_duration_seconds": round(original, 3),
+        "available_seconds": round(available, 3),
+        "natural_speech_target_seconds": round(target, 3),
+        "natural_duration_min_seconds": round(natural_min, 3),
+        "natural_duration_max_seconds": round(natural_max, 3),
+        "approximate_spoken_units": unit_budget(target, target_language),
+    }
+
+
+def translation_system_prompt(target_language, record=None):
+    language = LANGUAGES[target_language]
+    clauses = anchored_source_clauses(record) if record else []
+    output = (f"Return the spoken dialogue as a JSON array of {language} strings, one per input segment. "
+              f"{flat_translation_format(len(clauses))}" if clauses else f"Output only the spoken line in {language}.")
+    return (
+        f"Write dialogue that sounds like the scene was originally filmed in {language}. "
+        "Localize everyday slang, implied subjects, indirect descriptions of professions, and conventional "
+        "forms of address to the actual person or role they mean here. Only use a personal name or family "
+        "relationship if the scene really identifies one. Use what a native speaker would normally say "
+        "about the same situation. Preserve the precise action and any outcome stated in the source. "
+        f"{SOURCE_SCOPE} "
+        f"{output}"
+    )
+
+
+def translation_output_hint(target_language):
+    language = LANGUAGES[target_language]
+    return (
+        f"Output only the translated line in {language}. {SOURCE_SCOPE}\n"
+        "Translate the meaning a listener would understand. For a culturally specific reference, use its "
+        f"normal {language} equivalent rather than inventing a person's name."
+    )
+
+
+def timed_translation_prompt(record, conversation, source_language, target_language):
+    """Translate a whole speaker turn at approximately the original natural pace."""
+    timing = _natural_timing(record, target_language)
+    context = dialogue_context(record, conversation)
+    if clauses := anchored_source_clauses(record):
+        return anchored_translation_prompt(record, context, source_language, target_language, clauses)
+    return (
+        f"The original line lasts {timing['source_duration_seconds']:.2f} seconds. "
+        f"Aim for natural speech near {timing['natural_speech_target_seconds']:.2f} seconds, with an "
+        f"acceptable measured range of {timing['natural_duration_min_seconds']:.2f} to "
+        f"{timing['natural_duration_max_seconds']:.2f} seconds. "
+        f"The usable placement window is {timing['available_seconds']:.2f} seconds. "
+        f"The pacing estimate is about {timing['approximate_spoken_units']} {_spoken_unit(target_language)}.\n"
+        f"{clause_timing_hint(record)}"
+        f"Translate the source line from {LANGUAGES[source_language]} into idiomatic spoken "
+        f"{LANGUAGES[target_language]}. Keep the speaker's intent, tone, facts, numbers, "
+        "negations, questions, and deliberate repetitions. Spell numbers as they are spoken. "
+        "Preserve useful detail and natural phrasing. Shorten filler or literal wording only when "
+        "the line would run long. Use an idiomatic brief equivalent for a short reaction. "
+        f"{SPOKEN_FLOW} "
+        "Keep the essential meaning when the timing estimate is tight.\n\n"
+        f"Dialogue context (do not translate):\n{context}\n\n"
+        f"Source line:\n{record['text']}\n\n"
+        f"{translation_output_hint(target_language)}"
+    )
+
+
+def retry_translation_prompt(record, conversation, source_language, target_language, attempts):
+    """Show the LLM the source timing and measured speech for all tried translations."""
+    context = dialogue_context(record, conversation)
+    original = record["end"] - record["start"]
+    lower, upper = natural_duration_bounds(record)
+    measures = [
+        {"text": attempt["text"], "measured_seconds": [round(seconds, 3) for seconds in attempt["takes_seconds"]]}
+        for attempt in attempts
+    ]
+    if clauses := anchored_source_clauses(record):
+        feedback = (
+            f"Measured takes: {json.dumps(measures, ensure_ascii=False)}. Aim for {lower:.2f} "
+            f"to {upper:.2f} seconds. Rephrase for that duration while keeping the same facts and pauses.\n"
+        )
+        return anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback)
+    previous = measures[-1]["measured_seconds"]
+    guidance = (
+        "Use a shorter idiomatic expression if the measured takes ran long. If they were too short, "
+        "restore useful detail from the current source or use a fuller natural expression. "
+        "Translate the original source afresh. Previous versions are timing measurements, not "
+        "additional source material: correct their omissions and added content. "
+        "Keep the intent, tone, numbers, questions, negation, and other essential facts. "
+        "Do not add facts or filler. For very brief reactions, keep the wording idiomatic and brief."
+    )
+    return (
+        f"Translate this {LANGUAGES[source_language]} line again into spoken {LANGUAGES[target_language]}.\n"
+        f"Original duration: {original:.3f} seconds. "
+        f"Target natural speech: {lower:.3f} to {upper:.3f} seconds. "
+        f"Usable placement window: {available_seconds(record):.3f} seconds.\n"
+        f"The last version's measured takes in seconds were {previous}.\n"
+        f"{guidance} {SPOKEN_FLOW} Try different wording from the previous versions.\n"
+        f"{clause_timing_hint(record)}\n"
+        f"Dialogue context (do not translate):\n{context}\n\n"
+        f"Previous drafts and timing measurements (may contain translation errors):\n{json.dumps(measures, ensure_ascii=False)}\n\n"
+        f"Source line:\n{record['text']}\n\n"
+        f"{translation_output_hint(target_language)}\n"
+        "Start over from the source words above. Remove content belonging to neighboring lines. "
+        "End at the same thought boundary, including an unfinished clause."
+    )

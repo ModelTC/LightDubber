@@ -4,13 +4,16 @@ import math
 import shutil
 from pathlib import Path
 
-from runtime.config import load_config
+from runtime.config import load_config, tbdub_endpoints
 from runtime.execution import FunctionCall, serializable
 from runtime.job import Job
 from runtime.languages import LANGUAGES
 from runtime.paths import JobPaths
 from runtime.utils import read_json, write_json
+from stages.lipsync import VISUAL_WINDOW_POLICY
+from stages.postprocess import COMPOSITION_POLICY
 from stages.recognition.model import ASR_POLICY
+from stages.recognition.mixed_language import foreign_dialogue_languages
 from stages.speakers.bind import VISUAL_BINDING_POLICY, speaker_turn_merge_policy
 
 
@@ -43,12 +46,8 @@ def configure(args, resident):
             config.get("speaker_turn_max_gap_seconds", .8), config.get("speaker_turn_max_seconds", 15.))
     if resident:
         config["execution_mode"] = "resident_gpu_v1"
-    config.update(composition_policy="continuous_track_roi_blend_v5",
-                  mouth_planning_policy="supported_track_runs_landmark_fallback_v1",
-                  visual_binding_policy=VISUAL_BINDING_POLICY, asr_recognition_policy=ASR_POLICY,
-                  pipeline_recipe=f"{config['translation_backend']}_lightx2v_large_tv_loconet_v3",
-                  content_verification="disabled", separation_recipe="sam_large_tv_asr_anchors",
-                  separation_validation="disabled")
+    config.update(composition_policy=COMPOSITION_POLICY, mouth_planning_policy=VISUAL_WINDOW_POLICY,
+                  visual_binding_policy=VISUAL_BINDING_POLICY, asr_recognition_policy=ASR_POLICY)
     return config
 
 
@@ -94,13 +93,15 @@ class Pipeline:
         language = audio.get("language")
         if self.config["source_language"] != "auto" or language != self.config["target_language"]:
             return False
+        if foreign_dialogue_languages(audio):
+            return False
         final = self.paths.original_copy(getattr(self.args, "source_filename", None) or self.inputs.source.name)
         temporary = final.with_suffix(final.suffix + ".tmp")
         shutil.copyfile(self.inputs.source, temporary)
         temporary.replace(final)
         write_json(self.paths.report, {
             "status": "complete", "automatic": True, "source_language": language,
-            "target_language": language, "video_mode": "preserve_original", "delivery_policy": "original_unchanged",
+            "source_languages": [language], "target_language": language, "video_mode": "preserve_original", "delivery_policy": "original_unchanged",
             "translation_skipped": "auto_detected_same_as_target",
             "other_detected_languages": sorted(other_source_languages(audio_path, audio, language)),
             "translated": 0, "preserved_original": 0, "lip_edited": 0, "partial_lip_edited": 0, "audio_only": 0,
@@ -109,8 +110,9 @@ class Pipeline:
             self.state["completed"].append("report")
         self.state["stage_order"] = list(self.state["completed"])
         self.state.update(status="complete", stage="report", result_mode="passthrough_original",
-                          detected_source_language=language, final_video=str(final))
+                          detected_source_language=language, detected_source_languages=[language], final_video=str(final))
         self.state.pop("error", None)
+        self.state.pop("stage_log", None)
         self.save_state()
         print(final)
         return True
@@ -145,6 +147,7 @@ class Pipeline:
         self.stage("fusion", "video", "stages.speakers.bind", p.plan,
                    vision=p.vision, identity=p.identity, audio=[p.recognition], output=p.plan, mode="speaker_visual",
                    merge_speaker_turns=bool(self.merge_policy),
+                   preserve_target_language=c["target_language"] if c["source_language"] == "auto" else None,
                    speaker_turn_max_gap_seconds=self.merge_policy["max_gap_seconds"] if self.merge_policy else .8,
                    speaker_turn_max_seconds=self.merge_policy["max_duration_seconds"] if self.merge_policy else 15.)
         return read_json(p.plan)
@@ -157,9 +160,15 @@ class Pipeline:
         requested = self.config["source_language"]
         if requested != "auto" and requested != language:
             raise ValueError("Cached analysis source language differs from this request")
-        if language == self.config["target_language"]:
-            raise ValueError("Detected source and target languages are the same")
-        self.state["detected_source_language"] = language
+        spoken = [row for row in plan["utterances"] if row.get("human_speech", True)]
+        target = self.config["target_language"]
+        if language == target and not any(
+            row.get("requires_translation", True) and (row.get("source_language") or language) != target
+            for row in spoken
+        ):
+            raise ValueError("Cached analysis has no differing-language dialogue")
+        source_languages = sorted({row.get("source_language") or language for row in spoken})
+        self.state.update(detected_source_language=language, detected_source_languages=source_languages)
         self.save_state()
         actual = plan.get("diagnostics", {}).get("speaker_turn_merging")
         policy = {key: actual.get(key) for key in speaker_turn_merge_policy()} if actual else None
@@ -175,11 +184,12 @@ class Pipeline:
                        source_video=self.inputs.source, duration=duration, analysis_plan=source_plan,
                        output_dir=p.audio, model_dir=c["sam_audio_model"], text_encoder_dir=c["sam_audio_text_encoder"],
                        description=c["sam_audio_description"], chunk_seconds=c["sam_audio_chunk_seconds"],
-                       overlap_seconds=c["sam_audio_overlap_seconds"])
+                       overlap_seconds=c["sam_audio_overlap_seconds"], asr_model=c["asr_model"])
         separated = read_json(manifest)
         if Path(separated["source_video"]).resolve() != self.inputs.source or abs(separated["duration"] - duration) > 1 / 48000:
             raise ValueError("Source speech/background cache belongs to another video timeline")
-        self.state.update(selected_separation_backend=separated["metadata"].get("separation_backend", "external"),
+        origin = "external" if self.inputs.source_audio_manifest else "sam-large-tv"
+        self.state.update(selected_separation_backend=separated["metadata"].get("separation_backend", origin),
                           selected_source_audio_manifest=str(manifest),
                           selected_separation_model=separated["metadata"]["separation_model"])
         self.save_state()
@@ -192,15 +202,16 @@ class Pipeline:
             backend_keys = ("translation_url", "translation_model", "translation_backend", "translation_api_key_env",
                             "translation_options",
                             "tts_backend", "tts_model", "tts_python", "tts_url", "tts_api_key_env", "tts_voice",
-                            "qwen_x_vector_only_mode")
-            self.stage("speech", "speech", "stages.speech.run", dialogue, gpu=True,
+                            "qwen_x_vector_only_mode", "alignment_model")
+            self.stage("speech", "speech", "stages.speech.run", dialogue, gpu=c["tts_backend"] == "qwen3tts",
                        plan=source_plan, speech_source=separated["source_speech_path"], output_dir=p.speech,
                        source_language=language, target_language=c["target_language"],
                        **{key: c[key] for key in backend_keys if key in c})
         self.state["selected_dialogue_path"] = str(dialogue)
         self.save_state()
         rows = read_json(dialogue)["utterances"]
-        incomplete = [row["id"] for row in rows if row.get("human_speech") and row["status"] != "translated"]
+        incomplete = [row["id"] for row in rows if row.get("human_speech")
+                      and row.get("requires_translation", True) and row["status"] != "translated"]
         if incomplete:
             raise RuntimeError(f"Dialogue translation incomplete; refusing an untranslated soundtrack: {incomplete}")
         return dialogue, rows
@@ -209,7 +220,7 @@ class Pipeline:
         c, p = self.config, self.paths
         self.stage("audio_mix", "audio", "stages.postprocess.audio", p.audio_mix,
                    source_manifest=manifest, dialogue=dialogue, duration=duration, output_dir=p.audio)
-        required = {row["id"] for row in rows if row.get("human_speech")}
+        required = {row["id"] for row in rows if row.get("human_speech") and row.get("requires_translation", True)}
         accepted = set(read_json(p.audio_mix)["metadata"]["accepted_replacement_ids"])
         if required - accepted:
             raise RuntimeError(f"Mix did not replace every dialogue: {sorted(required - accepted)}")
@@ -219,7 +230,7 @@ class Pipeline:
         self.stage("rois", "video", "stages.lipsync.crop", p.native_plan,
                    plan=p.render_plan, landmarker=c["landmarker_model"], output=p.native_plan)
         self.stage("render", "video", "stages.lipsync.run", p.render_manifest,
-                   plan=p.native_plan, output_dir=p.render, server_url=c["tbdub_url"])
+                   plan=p.native_plan, output_dir=p.render, server_url=tbdub_endpoints(c))
 
     def compose(self):
         c, p = self.config, self.paths

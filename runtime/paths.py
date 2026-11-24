@@ -6,6 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+STAGE_LOG_GROUPS = {
+    "01_recognition": ("prepare", "audio_nemotron3", "vision", "identity", "fusion"),
+    "02_separation": ("source_separation",),
+    "03_translation_and_tts": ("speech",),
+    "04_render": ("audio_mix", "target", "rois", "render", "compose", "report"),
+}
+
+
 @dataclass(frozen=True)
 class JobInputs:
     source: Path
@@ -32,6 +40,12 @@ class JobPaths:
     @property
     def logs(self):
         return self.root / "logs"
+
+    def stage_log(self, stage):
+        for group, stages in STAGE_LOG_GROUPS.items():
+            if stage in stages:
+                return self.logs / group / f"{stage}.log"
+        return self.logs / f"{stage}.log"
 
     @property
     def work(self):

@@ -32,7 +32,7 @@
 
 ---
 
-**LightDubber** 是面向**多人对话、角色反复出镜与镜头切换**的开源视频译制框架。它将“谁说了什么”与“画面中是谁”关联起来，完成上下文翻译、角色配音和对应人物的口型同步；既可保持原片时长，也可让符合条件的片段随译音节奏调整。
+**LightDubber** 是面向**多人对话、角色反复出镜与镜头切换**的开源视频译制框架。它将“谁说了什么”与“画面中是谁”关联起来，完成上下文翻译、角色配音和对应人物的口型同步，并将译音适配到原片时间线。
 
 从访谈、对话场景到单人口播，LightDubber 将译文、声音、口型和时长纳入同一条自动化流程。可使用本地模型，也可独立接入翻译与 TTS API；各阶段通过统一接口替换模型，方便扩展。
 
@@ -44,11 +44,11 @@
 | **多人对白处理** | 结合声音、人脸身份与画面中的说话动作，将对白关联到对应角色。 |
 | **跨镜头角色关联** | 匹配在不同镜头中出现的同一角色，按镜头边界规划口型编辑。 |
 | **上下文翻译** | 结合前后对白与说话人历史，翻译为 10 种目标语言，默认自动识别源语言。 |
-| **角色配音与口型同步** | 使用对应角色的参考音频进行本地声音克隆，再通过 LightX2V 用译音驱动对应人物的口型。 |
+| **角色配音与口型同步** | 使用本地 Qwen3-TTS 或 LightX2V Studio 的 Fish Audio S2 Pro 克隆角色音色，再用译音驱动对应人物的口型。 |
 | **限时配音** | 生成简洁译文，实测语音时长并利用对白间的静默，贴合原片时间线。 |
 | **原片背景氛围** | 分离对白与背景声，将新配音与原片音乐、环境声重新混合。 |
 | **本地模型与 API** | 翻译、TTS 可分别选择本地模型或 API，各阶段模型可独立替换，无需重写流程。 |
-| **网页与命令行** | 上传视频、任务排队、预览成片，也可通过 CLI 自动执行同一条流程。 |
+| **一键网页、画布与 CLI** | 网页上传视频并排队译制，Studio 画布逐节点校对，也可在命令行运行管线。 |
 
 **支持语言：** 中文 · 英语 · 日语 · 韩语 · 德语 · 法语 · 俄语 · 葡萄牙语 · 西班牙语 · 意大利语
 
@@ -97,73 +97,35 @@ https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e
 <details>
 <summary>配音时长与音色选择</summary>
 
-成片保留原时间线。系统检查改译是否保留原意，优先使用相邻静默，并限制配音加速。超过时槽且无合适候选时，任务会报告需要检查的台词。
+本地模型和 API 共用时长规则。每句最多尝试三个译文版本，每版最多合成三个样本并实测时长，达标即停止。尝试结束后仍偏长就加速到窗口内，偏短就将剩余对白区间留空。
 
-本地 Qwen3-TTS 在有合适角色参考音频时支持声音克隆；API TTS 使用服务商提供的预设音色。没有可靠可见人脸的对白只做配音，不编辑口型。
+LightX2V Studio 会为同一角色的台词复用克隆音色。OpenAI 兼容 TTS 使用配置的预设音色。没有可靠可见人脸的对白只做配音。
 
 </details>
 
 <a id="quick-start"></a>
 ## 快速开始
 
-需要 **Linux、CUDA GPU、FFmpeg、`curl`、`unzip` 和 `uv`**。以下示例使用本地翻译与 TTS。**翻译也可调用 DeepSeek、OpenAI GPT 等 OpenAI 兼容 API**，无需本地 LightLLM/vLLM 环境、Qwen3.5 权重和翻译 GPU，配置见 [API 安装与示例](docs/installation.zh-CN.md#api-backends)。
-
-### 1. 安装环境
+克隆仓库，在安装指南中按所选后端准备环境和权重。[首次安装](docs/installation.zh-CN.md#setup)
 
 ```bash
 git clone https://github.com/ModelTC/LightDubber.git
 cd LightDubber
-bash scripts/install.sh --translation lightllm
 ```
 
-安装脚本准备主管线和本地 TTS 环境；`--translation lightllm` 同时安装本地翻译服务。当前 Qwen3-TTS 与主管线需要的 Transformers 版本不同，因此本地 TTS 保留独立 Python 环境，由脚本自动管理。使用 API TTS 时可通过 `--tts api` 跳过这个环境。
+| 要启动的服务 | 启动命令 | 浏览器地址 |
+| --- | --- | --- |
+| 一键译制，本地 LightLLM 翻译、Qwen3-TTS 配音 | `bash scripts/serve.sh local` | `http://127.0.0.1:18320/` |
+| 一键译制，TokenHub 翻译、LightX2V Studio 克隆音色并配音 | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
+| LightDubber Studio 节点画布，可校对时间戳、台词、配音与人脸绑定 | `bash scripts/serve.sh studio` | `http://127.0.0.1:18321/studio` |
 
-口型编辑需要安装支持原生 TBDub 的 [LightX2V](https://github.com/ModelTC/LightX2V)。提交任务前，请完成[模型服务配置](docs/installation.zh-CN.md#model-services)。
+启动器按所选模式拉起本地模型服务。使用 API 时需先设置 TokenHub 模型 ID，再按终端提示输入服务端密钥。[API 配置](docs/installation.zh-CN.md#api)
 
-### 2. 下载模型并生成配置
-
-```bash
-export MODEL_DIR=/path/to/models/video_dubbing
-PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/download_models.sh all
-.venv/bin/python scripts/configure.py --models "$MODEL_DIR" --output config.local.json
-```
-
-[config.example.json](config.example.json) 列出了模型路径和后端选项，生成的本地配置不会被 Git 跟踪。单独下载组件或切换下载源，请参阅[模型下载](docs/installation.zh-CN.md#model-downloads)。
-
-### 3. 启动模型服务
-
-在独立终端中启动 [LightLLM 和 LightX2V](docs/installation.zh-CN.md#model-services)。文档示例使用 GPU 0 运行翻译、GPU 1 运行口型编辑、GPU 2–3 运行管线 worker；请根据机器调整卡号与模型路径。
-
-| 服务 | 默认地址 |
-| :-- | :-- |
-| 翻译 · LightLLM | `http://127.0.0.1:18440/v1` |
-| 口型编辑 · LightX2V | `http://127.0.0.1:18441` |
-
-### 4. 翻译视频
-
-模型服务就绪后启动网页：
-
-```bash
-DUB_GPUS=2,3 DUB_CONFIG="$PWD/config.local.json" \
-  DUB_DATA_DIR="$PWD/outputs/web" bash scripts/serve.sh
-```
-
-打开 **http://127.0.0.1:18320**，等待 worker 加载模型后，上传视频并选择目标语言。只启动一个管线 worker 时，设置 `DUB_GPUS=2`。
-
-也可以在空闲的管线 GPU 上使用命令行：
-
-```bash
-.venv/bin/python main.py \
-  --config config.local.json --gpu 2 \
-  --source input.mp4 --target-language en \
-  --output outputs/example_en
-```
-
-上传、公网访问和任务续跑见[使用选项](docs/installation.zh-CN.md#usage-options)。
+Studio 默认使用本地模型，加 `--backend api` 即可调用云端翻译和配音。需要分享网页时，在命令末尾加 `--public`。[分配 GPU、查看日志与停止服务](docs/installation.zh-CN.md#operations) · [画布操作](docs/studio.md)
 
 ## 输出与开发
 
-每个任务生成 `final.mp4`、`source.txt`、`translated.txt`、`report.json` 和运行日志；报告中分别统计翻译和 TTS 耗时。网页任务保存在 `$DUB_DATA_DIR/jobs/<id>/`。
+一键网页将成片 `final.mp4`、原文 `source.txt`、译文 `translated.txt` 和报告 `report.json` 写入每个任务的 `output/` 目录。报告分别统计翻译和配音耗时。[任务和分阶段日志位置](docs/installation.zh-CN.md#logs)
 
 <details>
 <summary>目录结构与阶段接口</summary>
@@ -178,14 +140,16 @@ stages/
   separation/            对白与背景分离
   speech/                翻译与语音合成
   lipsync/               裁剪规划与 LightX2V 请求
-  postprocess/           混音、回贴、时长调整与导出
-web/                     上传、任务队列、结果查看
+  postprocess/           混音、回贴与导出
+workflow/                节点、工作流执行与结果复用
+studio/                  画布 API、工作流存储与执行队列
+web/                     上传、任务队列、结果查看与前端静态文件
 scripts/                 安装、下载与服务启动脚本
 ```
 
 CLI 和网页 worker 共用 `Pipeline`。模型阶段在 `run.py` 暴露 `run_stage(...)`，在 `model.py` 放模型或服务适配，在 `utils.py` 放工具函数；导出阶段按音频、视频职责组织模块。`runtime/paths.py` 统一管理任务文件路径。S3FD、LoCoNet 和 SAM-Audio 推理代码放在使用它们的阶段目录内。
 
-TTS 对相同请求复用已有音频，并停止不再改善时长的缩短重试。人脸检测缓存固定形状的先验框，并行处理帧编码与检测。CPU 回归测试覆盖缓存、阶段调度和任务续跑：
+TTS 对相同请求复用已有音频。人脸检测缓存固定形状的先验框，并行处理帧编码与检测。CPU 回归测试覆盖缓存、阶段调度和任务续跑：
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

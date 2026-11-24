@@ -2,11 +2,23 @@
 
 import hashlib
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+
+def keyframe_indices(video, fps):
+    """Map key packets onto the prepared video's constant-rate frame timeline."""
+    result = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+        "-show_entries", "stream=start_time:packet=pts_time,flags", "-of", "json", str(video),
+    ]))
+    origin = float(result["streams"][0]["start_time"])
+    return sorted(round((float(packet["pts_time"]) - origin) * fps)
+                  for packet in result["packets"] if "K" in packet["flags"])
 
 
 def write_json(path, data):

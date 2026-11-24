@@ -626,8 +626,7 @@ h1 span {
   border-color: #c3dac5;
   color: #416b4d;
 }
-.profile-section,
-.duration-section {
+.profile-section {
   margin-top: 22px;
   padding-top: 19px;
   border-top: 1px solid var(--line);
@@ -639,22 +638,6 @@ h1 span {
   margin-bottom: 9px;
   font-size: 11px;
   color: #627660;
-}
-.profile-label small {
-  font-size: 8px;
-  letter-spacing: 1.3px;
-  color: #9da995;
-}
-.profile-section select {
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 12px;
-  border: 1px solid #cbdcc8;
-  border-radius: 7px;
-  background: #f6faf2;
-  color: var(--green);
-  cursor: pointer;
-  font-size: 12px;
 }
 .profile-models {
   display: flex;

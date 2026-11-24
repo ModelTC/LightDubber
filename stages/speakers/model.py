@@ -1,5 +1,6 @@
 """Face detection, identity encoding, and active-speaker model adapters."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,15 @@ def load_grounding_detector(model_path, device):
 
 MODEL_URL = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
 MODEL_LICENSE = "https://github.com/deepinsight/insightface/tree/master/model_zoo"
+
+
+@dataclass
+class FaceCrop:
+    """Owned pixels and track coordinates within the padded face crop."""
+
+    image: np.ndarray | None = None
+    bbox: np.ndarray | None = None
+    rejection: str | None = None
 
 
 class FaceEncoder:
@@ -98,22 +108,28 @@ class FaceEncoder:
             order = order[1:][box_overlaps(boxes[current], boxes[order[1:]]) <= 0.40]
         return boxes[keep], landmarks[keep], confidences[keep]
 
-    def embed(self, image, bbox):
-        cv2 = self.cv2
+    @staticmethod
+    def crop(image, bbox):
         box = np.asarray(bbox, dtype=np.float64)
         size = box[2:] - box[:2]
         if min(size) < 40:
-            return None, {"rejected": "face_too_small"}
+            return FaceCrop(rejection="face_too_small")
         padding = size * 0.35
         lower = np.maximum(np.floor(box[:2] - padding).astype(int), 0)
         upper = np.minimum(np.ceil(box[2:] + padding).astype(int), image.shape[1::-1])
         if (upper <= lower).any():
-            return None, {"rejected": "bbox_outside_frame"}
-        crop = image[lower[1]:upper[1], lower[0]:upper[0]]
+            return FaceCrop(rejection="bbox_outside_frame")
+        return FaceCrop(image[lower[1]:upper[1], lower[0]:upper[0]].copy(), box - np.tile(lower, 2))
+
+    def embed(self, face):
+        if face.rejection:
+            return None, {"rejected": face.rejection}
+        cv2 = self.cv2
+        crop = face.image
         boxes, landmarks, scores = self.detect(crop)
         if not len(boxes):
             return None, {"rejected": "no_aligned_face"}
-        overlaps = box_overlaps(box - np.tile(lower, 2), boxes)
+        overlaps = box_overlaps(face.bbox, boxes)
         best = int(np.argmax(overlaps))
         if overlaps[best] < 0.35:
             return None, {"rejected": "detector_track_mismatch", "detector_iou": float(overlaps[best])}

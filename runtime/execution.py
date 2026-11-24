@@ -53,4 +53,10 @@ def call_function(python, module, function, parameters, *, capture=False, check=
 
 
 if __name__ == "__main__":
+    if os.environ.get("DUB_STAGE_SOCKET"):
+        from runtime.scheduler import StageClient
+        from runtime.models import enable
+        enable()  # Reuse CPU models, such as the face landmarker, within a stage.
+        from runtime.execution import bind as bind_dispatch
+        bind_dispatch(StageClient(os.environ["DUB_STAGE_SOCKET"]))
     FunctionCall(**json.load(sys.stdin)).invoke()

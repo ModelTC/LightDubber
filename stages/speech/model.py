@@ -1,29 +1,28 @@
 """Translation prompts and local/API speech model adapters."""
 
+import hashlib
 import io
 import json
+import math
 import os
 import random
+import time
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from runtime.clients import SpeechSynthesizer
+from runtime.clients import LightX2VSpeechSynthesizer, SpeechSynthesizer
 from runtime.execution import call_function
 from runtime.languages import LANGUAGES
 from runtime.models import get
 from runtime.utils import file_signature as signature
-from stages.speech.timing import CJK, available_seconds, text_units, unit_budget
+from runtime.utils import read_json, write_json
+from stages.speech.utils import audio_signature
 
 QWEN_TTS_FILES = ["config.json", "model.safetensors", "speech_tokenizer/config.json",
                   "speech_tokenizer/model.safetensors"]
-
-
-REVIEW_SYSTEM = (
-    "Check source-line facts in a video dub. Output one line only: PASS or "
-    "FAIL: <one specific factual mismatch and a correction, under 25 words>. Do not analyze out loud."
-)
 
 
 def dialogue_context(record, conversation):
@@ -36,61 +35,6 @@ def dialogue_context(record, conversation):
         neighbors = [previous, *neighbors]
     return "\n".join(f"{item['id']} ({item['speaker_id']}): {item['text'][:160]}"
                      for item in neighbors if item["id"] != record["id"])
-
-
-def translation_prompt(record, conversation, source_language, target_language, shorten=False):
-    seconds = available_seconds(record)
-    budget = record.get("shortening_word_budget", unit_budget(seconds, target_language))
-    unit = "spoken characters" if target_language in CJK else "spoken words"
-    context = dialogue_context(record, conversation)
-    source = f"\n[Context, do not translate]\n{context}\n\n[Source line]\n{record['text']}"
-    instructions = (
-        f"Translate the source line from {LANGUAGES[source_language]} into idiomatic, spoken "
-        f"{LANGUAGES[target_language]} for a video dub. Return only the spoken translation.\n"
-        "Keep the speaker's tone and every essential fact, named entity, number, negation, and question. "
-        "Use the conversation to resolve ambiguous words, names, and what pronouns refer to. "
-        "Render the meaning in the most concise natural wording. Remove filler and literal phrasing "
-        "where the meaning and speaking intent stay intact. Never borrow words from neighboring speakers. "
-        "Keep deliberate repetitions that matter for the delivery. Spell numbers as they are spoken.\n"
-        f"The available time is {seconds:.2f} seconds. Aim for at most about {budget} {unit} "
-        "at natural speed. A brief standalone reaction can use its shortest idiomatic equivalent. "
-        "Keep the meaning if this estimate is too tight.\n"
-    )
-    if shorten:
-        previous = record["target_text"]
-        previous_units = text_units(previous, target_language)
-        instructions += (
-            f"The previous version took {record['tts_duration']:.2f} seconds "
-            f"and contains {previous_units} {unit}: {previous}\n"
-            f"Rewrite it with different wording, aiming for {budget} {unit}. "
-            "Favor direct everyday phrasing, short expressions of negation and implied words "
-            "where clear. Keep the same meaning and use delivery rather than extra words for emphasis. "
-            "Repeating the previous wording cannot fit the time budget.\n"
-        )
-    if record.get("try_different_wording"):
-        instructions += (
-            "Your last attempt repeated the version that ran too long. "
-            "Use a different grammatical construction to express the same idea in fewer spoken words.\n"
-        )
-    if record.get("rejected_translation"):
-        instructions += (
-            f"Rejected translation: {record['rejected_translation']}\n"
-            f"Review feedback: {record['review_feedback']}\n"
-            "Correct the flagged mismatch using the source and context. Preserve every essential fact.\n"
-        )
-    return instructions + source
-
-
-def semantic_review_prompt(record, target, source_language, target_language):
-    return (
-        f"Original ({LANGUAGES[source_language]}): {record['text']}\n"
-        f"Previous dub ({LANGUAGES[target_language]}): {record['target_text']}\n"
-        f"Shorter dub for review ({LANGUAGES[target_language]}): {target}\n"
-        "Judge whether the shorter dub preserves the original line's facts and intent. "
-        "Natural grammar, brief idiomatic reactions, and omitted filler are allowed. "
-        "Do not invent facts or reject a stylistic change. If there is no clear error, answer PASS. "
-        "Otherwise answer FAIL: followed by the concrete change and a short correction."
-    )
 
 
 def validate_qwen_assets(model_dir):
@@ -122,12 +66,17 @@ class QwenSpeechModel:
         self.reference_mode = "x_vector_only" if config.qwen_x_vector_only_mode else "in_context"
         self.identity = {"backend": "qwen3tts", "model": self.name,
                          "files": [signature(Path(self.name) / name) for name in QWEN_TTS_FILES],
-                         "reference_mode": self.reference_mode, "device": config.device}
+                         "reference_mode": self.reference_mode, "device": config.device,
+                         "sampling_policy": "qwen_native_batch_v1", "batch_size": 4}
 
     def generate(self, request_path):
-        call_function(self.config.tts_python, "stages.speech.model", "qwen_worker",
-                      {"request_path": str(request_path)},
-                      env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}, check=True)
+        request = read_json(request_path)
+        # Each microbatch is a separate dispatch, so another video can use the GPU
+        # between takes. Group membership includes completed rows for exact resume.
+        for indices in qwen_batches(request):
+            call_function(self.config.tts_python, "stages.speech.model", "qwen_worker",
+                          {"request_path": str(request_path), "row_indices": indices},
+                          env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}, check=True)
 
 
 class APISpeechModel:
@@ -150,43 +99,155 @@ class APISpeechModel:
                 output = Path(row["path"])
                 if output.is_file():
                     continue
-                audio, rate = sf.read(io.BytesIO(client(row["text"])), dtype="float32", always_2d=True)
-                audio = audio.mean(axis=1)
-                if not audio.size or not np.isfinite(audio).all():
-                    raise ValueError("TTS API returned invalid audio")
-                temporary = output.with_suffix(".tmp.wav")
-                sf.write(temporary, audio, rate, subtype="FLOAT")
-                temporary.replace(output)
+                write_api_audio(client(row["text"]), output)
+        finally:
+            client.close()
+
+
+def write_api_audio(content, output):
+    audio, rate = sf.read(io.BytesIO(content), dtype="float32", always_2d=True)
+    audio = audio.mean(axis=1)
+    if not audio.size or not np.isfinite(audio).all():
+        raise ValueError("TTS API returned invalid audio")
+    temporary = output.with_suffix(".tmp.wav")
+    sf.write(temporary, audio, rate, subtype="FLOAT")
+    temporary.replace(output)
+
+
+class LightX2VSpeechModel:
+    """Clone each reference once per job and reuse its remote speaker ID."""
+
+    def __init__(self, config):
+        self.name = config.tts_model
+        self.reference_mode = "in_context"
+        self.identity = {"backend": "lightx2v", "model": self.name, "provider": "fish_s2",
+                         "url": config.tts_url.rstrip("/"), "api_key_env": config.tts_api_key_env}
+
+    def clone_voice(self, client, cache_dir, reference, text, language):
+        settings = {**self.identity, "reference": audio_signature(reference),
+                    "reference_text": text, "reference_language": language}
+        key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        cache_path = cache_dir / f"{key}.json"
+        if cache_path.is_file():
+            return read_json(cache_path)["speaker_id"]
+
+        audio, rate = sf.read(reference, dtype="float32")
+        wav = io.BytesIO()
+        sf.write(wav, audio, rate, format="WAV", subtype="PCM_16")
+        speaker_id = client.clone(reference.name, wav.getvalue(), text, language)
+        write_json(cache_path, {"speaker_id": speaker_id})
+        return speaker_id
+
+    def generate(self, request_path):
+        request = read_json(request_path)
+        pending = [row for row in request["rows"] if not Path(row["path"]).is_file()]
+        if not pending:
+            return
+        cache_dir = Path(request["voice_clone_cache_dir"])
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        reference_locales = {
+            "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
+            "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT",
+        }
+        target_language = {"zh": "ZH_CN", "en": "EN_US"}.get(request["language"])
+        client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
+        speaker_ids = {}
+        try:
+            for row in pending:
+                reference = Path(row["reference"])
+                text = row.get("reference_text", "")
+                locale = reference_locales[row.get("reference_language") or request["source_language"]]
+                key = (reference, text, locale)
+                if key not in speaker_ids:
+                    speaker_ids[key] = self.clone_voice(client, cache_dir, *key)
+                output = Path(row["path"])
+                write_api_audio(client(row["text"], speaker_ids[key], target_language), output)
         finally:
             client.close()
 
 
 def create_speech_model(config):
-    backends = {"qwen3tts": QwenSpeechModel, "openai_compatible": APISpeechModel}
+    backends = {"qwen3tts": QwenSpeechModel, "openai_compatible": APISpeechModel, "lightx2v": LightX2VSpeechModel}
     return backends[config.tts_backend](config)
 
 
-def qwen_worker(request_path):
+def synthesis_metadata_path(path):
+    return Path(path).with_suffix(".generation.json")
+
+
+def qwen_generation_budget(model_dir, seconds):
+    """Convert wall-clock audio duration to this checkpoint's codec frame budget."""
+    codec = read_json(Path(model_dir) / "speech_tokenizer" / "config.json")
+    frame_rate = codec["output_sample_rate"] / codec["decode_upsample_rate"]
+    # The first autoregressive step has no decoded code frame; reserve it separately.
+    return math.ceil(seconds * frame_rate) + 1, frame_rate
+
+
+def qwen_batches(request, batch_size=4):
+    """Equal token limits avoid extending short-line generation budgets."""
+    groups = defaultdict(list)
+    for index, row in enumerate(request["rows"]):
+        limit, _ = qwen_generation_budget(request["model"], row["max_generation_seconds"])
+        groups[limit].append(index)
+    return [indices[start:start + batch_size] for indices in groups.values()
+            for start in range(0, len(indices), batch_size)]
+
+
+def pending_qwen(row):
+    if Path(row["path"]).is_file():
+        return False
+    metadata = synthesis_metadata_path(row["path"])
+    return not metadata.exists() or read_json(metadata)["valid"]
+
+
+def qwen_worker(request_path, row_indices=None, batch_size=4):
     import torch
 
-    request = json.loads(Path(request_path).read_text())
-    pending = [row for row in request["rows"] if not Path(row["path"]).is_file()]
-    if not pending:
+    request = read_json(request_path)
+    batches = [row_indices] if row_indices is not None else qwen_batches(request, batch_size)
+    batches = [indices for indices in batches if any(pending_qwen(request["rows"][i]) for i in indices)]
+    if not batches:
         return
     model = load_qwen(request["model"], request["device"])
-    for row in pending:
-        random.seed(row["seed"])
-        np.random.seed(row["seed"])
-        torch.manual_seed(row["seed"])
+    for indices in batches:
+        rows = [request["rows"][i] for i in indices]
+        max_tokens, frame_rate = qwen_generation_budget(request["model"], rows[0]["max_generation_seconds"])
+        conditioning = [{key: row.get(key) for key in ("seed", "text", "reference", "reference_text", "x_vector_only_mode")}
+                        for row in rows]
+        batch_key = hashlib.sha256(json.dumps(conditioning, sort_keys=True).encode()).hexdigest()
+        seed = rows[0]["seed"] if len(rows) == 1 else int(batch_key[:8], 16)
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        started = time.perf_counter()
         audio, rate = model.generate_voice_clone(
-            text=row["text"], language=LANGUAGES[request["language"]],
-            ref_audio=row["reference"], ref_text=row.get("reference_text", ""),
-            x_vector_only_mode=row.get("x_vector_only_mode", True),
+            text=[row["text"] for row in rows], language=LANGUAGES[request["language"]],
+            ref_audio=[row["reference"] for row in rows], ref_text=[row.get("reference_text", "") for row in rows],
+            x_vector_only_mode=[row.get("x_vector_only_mode", True) for row in rows], max_new_tokens=max_tokens,
         )
-        values = np.asarray(audio[0], dtype=np.float32)
-        if values.ndim != 1 or not values.size or not np.isfinite(values).all():
-            raise ValueError("Qwen3-TTS returned invalid audio")
-        output = Path(row["path"])
-        temporary = output.with_suffix(".tmp.wav")
-        sf.write(temporary, values, rate, subtype="FLOAT")
-        temporary.replace(output)
+        elapsed = time.perf_counter() - started
+        if len(audio) != len(rows):
+            raise ValueError("Qwen3-TTS returned a different batch size")
+        for row, waveform in zip(rows, audio):
+            if not pending_qwen(row):
+                continue
+            values = np.asarray(waveform, dtype=np.float32)
+            if values.ndim != 1 or not values.size or not np.isfinite(values).all():
+                raise ValueError("Qwen3-TTS returned invalid audio")
+            hit_limit = len(values) / rate >= (max_tokens - 1) / frame_rate - 1 / rate
+            metadata = {"valid": not hit_limit, "max_new_tokens": max_tokens,
+                        "max_generation_seconds": row["max_generation_seconds"],
+                        "generated_seconds": len(values) / rate, "seed": row["seed"],
+                        "batch_seed": seed, "batch_key": batch_key, "batch_size": len(rows),
+                        "batch_seconds": elapsed}
+            if hit_limit:
+                metadata["reason"] = "generation_limit_reached"
+            output = Path(row["path"])
+            write_json(synthesis_metadata_path(output), metadata)
+            if hit_limit:
+                print(f"TTS rejected seed={row['seed']}: generation limit reached after {len(values) / rate:.3f}s", flush=True)
+                continue
+            temporary = output.with_suffix(".tmp.wav")
+            sf.write(temporary, values, rate, subtype="FLOAT")
+            temporary.replace(output)
+        print(f"TTS batch: {len(rows)} utterances in {elapsed:.3f}s", flush=True)
