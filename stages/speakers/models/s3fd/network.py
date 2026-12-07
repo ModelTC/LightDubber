@@ -20,10 +20,12 @@ class L2Norm(nn.Module):
         init.constant_(self.weight, self.gamma)
 
     def forward(self, x):
+        dtype = x.dtype
+        x = x.float()
         norm = x.pow(2).sum(dim=1, keepdim=True).sqrt() + self.eps
         x = torch.div(x, norm)
         out = self.weight.unsqueeze(0).unsqueeze(2).unsqueeze(3).expand_as(x) * x
-        return out
+        return out.to(dtype)
 
 
 class S3FDNet(nn.Module):
@@ -138,8 +140,8 @@ class S3FDNet(nn.Module):
         feature_maps = tuple(tuple(value.shape[1:3]) for value in locations)
         key = (tuple(size), feature_maps)
         if key not in self.priors:
-            self.priors[key] = PriorBox(size, feature_maps).forward().to(device=x.device, dtype=x.dtype)
-        locations = torch.cat([value.view(value.size(0), -1) for value in locations], 1)
-        scores = torch.cat([value.view(value.size(0), -1) for value in scores], 1)
+            self.priors[key] = PriorBox(size, feature_maps).forward().to(device=x.device)
+        locations = torch.cat([value.view(value.size(0), -1) for value in locations], 1).float()
+        scores = torch.cat([value.view(value.size(0), -1) for value in scores], 1).float()
         return net.detect.forward(locations.view(locations.size(0), -1, 4),
                                   net.softmax(scores.view(scores.size(0), -1, 2)), self.priors[key])

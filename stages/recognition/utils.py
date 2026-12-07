@@ -38,7 +38,7 @@ def transcript_language(text, detected):
         return "ja"
     if hangul >= 3 and hangul / letters > .5:
         return "ko"
-    if detected not in {"ja", "ko"} and han >= 8 and han / letters > .8:
+    if detected not in {"ja", "ko", "yue"} and han >= 8 and han / letters > .8:
         return "zh"
     return detected
 
@@ -82,7 +82,7 @@ def dominant_language(clips):
     """Return the default source language and a count for each recognized window language."""
     counts = {code: 0 for code in LANGUAGES}
     for _, _, transcript, language in clips:
-        units = (sum(character.isalnum() for character in transcript) if language in {"zh", "ja", "ko"}
+        units = (sum(character.isalnum() for character in transcript) if language in {"zh", "ja", "ko", "yue"}
                  else len(re.findall(r"\w+(?:['’]\w+)*", transcript, flags=re.UNICODE)))
         counts[language] += max(1, units)
     if not any(counts.values()):
@@ -91,6 +91,9 @@ def dominant_language(clips):
 
 
 def release(torch, device):
+    from runtime.models import is_enabled
+    if is_enabled():
+        return
     gc.collect()
     if device.startswith("cuda"):
         torch.cuda.empty_cache()

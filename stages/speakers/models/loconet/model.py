@@ -34,12 +34,27 @@ class LoCoNetEncoder(nn.Module):
         self.convAV = layers
 
     def forward_visual_frontend(self, x):
+        return self.forward_visual_temporal(self.forward_visual_windows([x])[0])
 
-        B, T, W, H = x.shape
-        x = x.view(B * T, 1, 1, W, H)
-        x = (x / 255 - 0.4161) / 0.1688
-        x = self.visualFrontend(x)
-        x = x.view(B, T, 512)
+    def forward_visual_windows(self, windows):
+        # The checkpoint applies one temporal convolution across the three face
+        # slots of each window. Two zero frames isolate neighbouring windows at
+        # either end of its five-frame kernel; all subsequent spatial layers
+        # operate independently per frame.
+        shapes = [w.shape[:2] for w in windows]
+        height, width = windows[0].shape[-2:]
+        clips = []
+        for index, window in enumerate(windows):
+            clip = (window.reshape(-1, height, width) / 255 - 0.4161) / 0.1688
+            if index < len(windows) - 1:
+                clip = torch.nn.functional.pad(clip, (0, 0, 0, 0, 0, 2))
+            clips.append(clip)
+        packed = clips[0] if len(clips) == 1 else torch.cat(clips)
+        features = self.visualFrontend(packed.reshape(-1, 1, 1, height, width)).reshape(-1, 512)
+        return [part[:s*t].reshape(s, t, 512) for (s, t), part in
+                zip(shapes, features.split([len(clip) for clip in clips]))]
+
+    def forward_visual_temporal(self, x):
         x = x.transpose(1, 2)
         x = self.visualTCN(x)
         x = self.visualConv1D(x)
@@ -54,7 +69,7 @@ class LoCoNetEncoder(nn.Module):
         x = self.audioEncoder(x)
 
         b, c, t2, freq = x.shape
-        x = x.view(b * c, t2, freq)
+        x = x.reshape(b * c, t2, freq)
         x = self.audio_pool(x)
         x = x.view(b, c, t2)[:, :, :numFrames]
         x = x.permute(0, 2, 1)

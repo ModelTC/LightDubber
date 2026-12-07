@@ -3,7 +3,7 @@
 import argparse
 
 from runtime.config import DEFAULT_CONFIG
-from runtime.languages import LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
 from runtime.pipeline import run
 
 
@@ -21,9 +21,10 @@ if __name__ == "__main__":
     parser.add_argument("--dialogue", help="复用相同分析计划已完成的翻译/配音结果")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--gpu", type=int, help="覆盖配置中的单卡编号")
-    parser.add_argument("--source-language", choices=("auto", *LANGUAGES))
-    parser.add_argument("--target-language", choices=tuple(LANGUAGES), required=True,
-                        help="必填：输出对白语言")
+    parser.add_argument("--source-language", choices=("auto", *SOURCE_LANGUAGES))
+    parser.add_argument("--target-language", choices=tuple(DUBBING_LANGUAGES), required=True,
+                        help="配音目标语种")
+    parser.add_argument("--output-mode", choices=("dubbing",), help=argparse.SUPPRESS)
     parser.add_argument("--duration-mode", choices=("fixed",), default="fixed",
                         help="保留原视频时间线（默认）")
     run(parser.parse_args())

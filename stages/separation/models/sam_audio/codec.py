@@ -55,6 +55,7 @@ class DACVAEEncoder(Encoder):
             sample_rate=config.sample_rate,
         ).eval()
         self._setup_model(model)
+        self.fast_cuda = False
         self.hop_length = config.hop_length
         self.sample_rate = config.sample_rate
 
@@ -63,11 +64,11 @@ class DACVAEEncoder(Encoder):
         self.quantizer = model.quantizer
 
     def forward(self, waveform: torch.Tensor) -> torch.Tensor:
-        with torch.no_grad(), torch.backends.cudnn.flags(enabled=False):
-            z = self.encoder(self._pad(waveform))
+        with torch.no_grad(), torch.backends.cudnn.flags(enabled=self.fast_cuda):
+            z = self.encoder(self._pad(waveform.bfloat16() if self.fast_cuda else waveform))
             mean, _ = self.quantizer.in_proj(z).chunk(2, dim=1)
             encoded_frames = mean
-        return encoded_frames
+        return encoded_frames.to(waveform.dtype)
 
     def _pad(self, wavs):
         length = wavs.size(-1)
@@ -83,10 +84,25 @@ class DACVAE(DACVAEEncoder, Codec):
         super()._setup_model(model)
         self.decoder = model.decoder
 
-    def decode(self, encoded_frames: torch.Tensor) -> torch.Tensor:
-        with torch.backends.cudnn.flags(enabled=False):
-            emb = self.quantizer.out_proj(encoded_frames)
-            return self.decoder(emb)
+    def enable_fast_cuda(self):
+        from torch.nn.utils import remove_weight_norm
+
+        self.to(dtype=torch.bfloat16)
+        # Inference weights stay fixed; fold the DAC convolution reparametrization once.
+        for layer in self.modules():
+            if hasattr(layer, "weight_g") and hasattr(layer, "weight_v"):
+                remove_weight_norm(layer)
+        self.fast_cuda = True
+
+    def decode(self, encoded_frames: torch.Tensor, *, watermark_generators=None) -> torch.Tensor:
+        message = None
+        if watermark_generators is not None and self.decoder.alpha != 0:
+            # Each source stream decodes two stems. Use its own original CPU RNG sequence.
+            message = torch.cat([self.decoder.wm_model.random_message(2, generator=rng)
+                                 for rng in watermark_generators])
+        with torch.backends.cudnn.flags(enabled=self.fast_cuda):
+            emb = self.quantizer.out_proj(encoded_frames.bfloat16() if self.fast_cuda else encoded_frames)
+            return self.decoder(emb, message=message).to(encoded_frames.dtype)
 
     def feature_idx_to_wav_idx(self, feature_idx, sample_rate=None):
         if sample_rate is None:

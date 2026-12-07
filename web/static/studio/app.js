@@ -62,7 +62,7 @@ class Studio {
     try {
       const bootstrap = await api.bootstrap();
       this.limits = bootstrap.limits || {};
-      this.languageLabels = new Map((bootstrap.languages || []).map((l) => [l.code, l.label]));
+      this.languageLabels = new Map((bootstrap.source_languages || bootstrap.languages || []).map((l) => [l.code, l.label]));
       const catalog = await api.catalog();
       this.catalog = new Map(catalog.nodes.map((n) => [n.type, n]));
       this.template = catalog.template;

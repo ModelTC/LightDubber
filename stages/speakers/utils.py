@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import cv2
@@ -63,12 +64,14 @@ def save_detections(path, settings, detections):
 
 
 class AnalysisFrames:
-    """Decode and save the next JPEG while the GPU analyzes the current frame."""
+    """Decode and persist the next batch while the GPU analyzes the current one."""
 
-    def __init__(self, video, frame_dir, start=0):
+    def __init__(self, video, frame_dir, start=0, batch_size=1):
         self.video = video
         self.frame_dir = Path(frame_dir)
         self.index = start
+        self.batch_size = batch_size
+        self.batch = iter(())
 
     def __enter__(self):
         self.frame_dir.mkdir(parents=True, exist_ok=True)
@@ -79,7 +82,7 @@ class AnalysisFrames:
             self.capture.release()
             raise RuntimeError("Cannot seek to the detection checkpoint")
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="analysis-frames")
-        self.pending = self.executor.submit(self.read)
+        self.pending = self.executor.submit(self.read_batch)
         return self
 
     def read(self):
@@ -98,12 +101,19 @@ class AnalysisFrames:
     def __iter__(self):
         return self
 
+    def read_batch(self):
+        return list(islice(iter(self.read, None), self.batch_size))
+
     def __next__(self):
-        result = self.pending.result()
-        if result is None:
-            raise StopIteration
-        self.pending = self.executor.submit(self.read)
-        return result
+        item = next(self.batch, None)
+        if item is None:
+            completed = self.pending.result()
+            if not completed:
+                raise StopIteration
+            self.batch = iter(completed)
+            self.pending = self.executor.submit(self.read_batch)
+            item = next(self.batch)
+        return item
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.executor.shutdown(wait=True, cancel_futures=True)

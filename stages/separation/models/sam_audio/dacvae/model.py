@@ -391,12 +391,12 @@ class Watermarker(nn.Module):
         self.msg_processor = MsgProcessor(nbits, d_latent)
         self.decoder_block = WatermarkDecoderBlock(d_latent, d_out, channels, hidden=hidden, lstm_layers=lstm_layers)
 
-    def random_message(self, bsz: int):
+    def random_message(self, bsz: int, generator=None):
         if self.msg_processor is not None:
             nbits: int = self.msg_processor.nbits  # type: ignore
         else:
             nbits = 16
-        return torch.randint(0, 2, (bsz, nbits), dtype=torch.float32)  # type: ignore
+        return torch.randint(0, 2, (bsz, nbits), dtype=torch.float32, generator=generator)  # type: ignore
 
     def forward(self, x: torch.Tensor, msg: torch.Tensor):
         x = self.encoder_block(x)

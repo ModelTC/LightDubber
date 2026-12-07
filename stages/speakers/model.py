@@ -89,15 +89,15 @@ class FaceEncoder:
         boxes, landmarks, confidences = [], [], []
         for index, stride in enumerate((8, 16, 32)):
             scores = outputs[index].reshape(-1)
-            distance = outputs[index + 3].reshape(-1, 4) * stride
-            points = outputs[index + 6].reshape(-1, 5, 2) * stride
+            selected = scores >= 0.60
+            distance = outputs[index + 3].reshape(-1, 4)[selected] * stride
+            points = outputs[index + 6].reshape(-1, 5, 2)[selected] * stride
             if stride not in self.anchor_cache:
                 centers = np.stack(np.mgrid[:640 // stride, :640 // stride][::-1], axis=-1)
                 self.anchor_cache[stride] = np.repeat(centers.reshape(-1, 2), 2, axis=0) * stride
-            centers = self.anchor_cache[stride]
-            selected = scores >= 0.60
-            boxes.append(np.column_stack((centers - distance[:, :2], centers + distance[:, 2:]))[selected] / scale)
-            landmarks.append((centers[:, None] + points)[selected] / scale)
+            centers = self.anchor_cache[stride][selected]
+            boxes.append(np.column_stack((centers - distance[:, :2], centers + distance[:, 2:])) / scale)
+            landmarks.append((centers[:, None] + points) / scale)
             confidences.append(scores[selected])
         boxes, landmarks, confidences = np.concatenate(boxes), np.concatenate(landmarks), np.concatenate(confidences)
         order = np.argsort(-confidences)
@@ -121,7 +121,7 @@ class FaceEncoder:
             return FaceCrop(rejection="bbox_outside_frame")
         return FaceCrop(image[lower[1]:upper[1], lower[0]:upper[0]].copy(), box - np.tile(lower, 2))
 
-    def embed(self, face):
+    def align(self, face):
         if face.rejection:
             return None, {"rejected": face.rejection}
         cv2 = self.cv2
@@ -146,12 +146,23 @@ class FaceEncoder:
         sharpness = float(cv2.Laplacian(cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
         if sharpness < 15:
             return None, {"rejected": "blurred_face", "sharpness": sharpness}
-        blob = cv2.dnn.blobFromImage(aligned, 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True)
-        embedding = unit_vector(self.recognizer.run(None, {self.recognizer.get_inputs()[0].name: blob})[0])
         quality = {"detector_score": float(scores[best]), "detector_iou": float(overlaps[best]),
                    "sharpness": sharpness, "yaw_proxy": float(yaw),
                    "weight": float(scores[best] * (1 - yaw) * min(2, np.log1p(sharpness) / 4))}
-        return embedding, quality
+        return aligned, quality
+
+    def recognize(self, aligned):
+        embeddings = []
+        for start in range(0, len(aligned), 8):
+            blob = self.cv2.dnn.blobFromImages(aligned[start:start + 8], 1 / 127.5, (112, 112),
+                                               (127.5,) * 3, swapRB=True)
+            vectors, = self.recognizer.run(None, {self.recognizer.get_inputs()[0].name: blob})
+            embeddings.extend(unit_vector(vector) for vector in vectors)
+        return embeddings
+
+    def embed(self, face):
+        aligned, quality = self.align(face)
+        return (None if aligned is None else self.recognize([aligned])[0]), quality
 
     def metadata(self):
         return {"family": "InsightFace buffalo_l", "detector": str(self.paths["detector"]),
@@ -169,6 +180,22 @@ def load_face_encoder(model_dir, threads=4, device="cpu"):
 def create_loconet(checkpoint, device):
     import torch
     from stages.speakers.models.loconet.model import LoCoNetEncoder
+
+    if Path(checkpoint).name == "model.safetensors":
+        from stages.fp8 import load_packed_model
+        from stages.speakers.models.loconet.attention import AttentionLayer, PackedAttention
+
+        with torch.device("meta"):
+            model = LoCoNetEncoder()
+            for name, layer in list(model.named_modules()):
+                if isinstance(layer, AttentionLayer):
+                    attention = layer.self_attn
+                    layer.self_attn = PackedAttention(attention.embed_dim, attention.num_heads, cross=name.startswith("cross"))
+            stack = torch.nn.ModuleDict({"encoder": model, "head": torch.nn.Linear(256, 2)})
+        load_packed_model(stack, Path(checkpoint).parent, device)
+        torch.nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+        torch.nn.utils.convert_conv3d_weight_memory_format(model, torch.channels_last_3d)
+        return model, stack["head"]
 
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     state = {key.removeprefix("model.module."): value for key, value in state.items()}

@@ -4,6 +4,8 @@ Apache-2.0; see licenses/TBDub.txt. Extracted from preprocessing.py,
 preprocessing_mediapipe.py and video_utils.py; inference lives in LightX2V.
 Modified here to remove video decoding/model dependencies.
 """
+from functools import lru_cache
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -459,13 +461,14 @@ def normalize_blend_edge(edge, height, width):
     return max(1, edge)
 
 
+@lru_cache(maxsize=4)
 def build_blurred_border_mask(height, width, edge_up, edge_down, edge_left, edge_right, blur_kernel_size):
     blur_kernel_size = normalize_blend_edge(blur_kernel_size, height, width)
     mask = np.ones([height, width], dtype=np.float32)
     mask[edge_up:height - edge_down, edge_left:width - edge_right] = 0
     mask = cv2.blur(mask, (blur_kernel_size, blur_kernel_size))
     mask = cv2.blur(mask, (blur_kernel_size, blur_kernel_size))
-    return mask[:, :, np.newaxis]
+    return 1 - mask, mask
 
 
 def apply_edge_mask(
@@ -485,7 +488,7 @@ def apply_edge_mask(
     edge_left = 0 if is_left_all else edge_margin
     edge_right = 0 if is_right_all else edge_margin
 
-    mask = build_blurred_border_mask(
+    weights = build_blurred_border_mask(
         height,
         width,
         edge_up=edge_up,
@@ -494,17 +497,12 @@ def apply_edge_mask(
         edge_right=edge_right,
         blur_kernel_size=blur_kernel_size,
     )
-    mask = np.concatenate((mask, mask, mask), axis=2)
-
-    blended = img_generated * (1 - mask) + img_reference * mask
-    blended[blended > 255] = 255
-    blended[blended < 0] = 0
-    return blended.astype(np.uint8)
+    return cv2.blendLinear(img_generated, img_reference, *weights)
 
 
 def apply_inner_edge_mask(img_generated, img_reference, pixel_margin):
     height, width = img_generated.shape[:2]
-    mask = build_blurred_border_mask(
+    weights = build_blurred_border_mask(
         height,
         width,
         edge_up=pixel_margin,
@@ -513,12 +511,7 @@ def apply_inner_edge_mask(img_generated, img_reference, pixel_margin):
         edge_right=pixel_margin,
         blur_kernel_size=33,
     )
-    mask = np.concatenate((mask, mask, mask), axis=2)
-
-    blended = img_generated * (1 - mask) + img_reference * mask
-    blended[blended > 255] = 255
-    blended[blended < 0] = 0
-    return blended.astype(np.uint8)
+    return cv2.blendLinear(img_generated, img_reference, *weights)
 
 
 def blend_crop_video_with_ref(video, ref_video_frames, replace_border_latents_width):
@@ -526,34 +519,38 @@ def blend_crop_video_with_ref(video, ref_video_frames, replace_border_latents_wi
     num_frames = min(len(video), len(ref_video_frames))
     blended_frames = []
     for frame_idx in range(num_frames):
-        generated_frame = np.array(video[frame_idx].convert("RGB"), dtype=np.float32)
-        ref_frame = np.array(ref_video_frames[frame_idx].convert("RGB"), dtype=np.float32)
+        generated_frame = np.asarray(video[frame_idx].convert("RGB"))
+        ref_frame = np.asarray(ref_video_frames[frame_idx].convert("RGB"))
         blended_frame = apply_inner_edge_mask(generated_frame, ref_frame, pixel_margin)
         blended_frames.append(Image.fromarray(blended_frame))
     return blended_frames
 
 
-def paste_video_back(video, raw_video_frames, bboxes):
+def paste_video_back(video, raw_video_frames, bboxes, *, regions_only=False):
     num_frames = min(len(video), len(raw_video_frames), len(bboxes))
     result_frames = []
     for frame_idx in range(num_frames):
         generated_frame = np.array(video[frame_idx].convert("RGB"), dtype=np.uint8)
-        raw_frame = np.array(raw_video_frames[frame_idx].convert("RGB"), dtype=np.uint8).copy()
+        raw_frame = raw_video_frames[frame_idx]
         x1, y1, x2, y2 = bboxes[frame_idx]
         bbox_w = x2 - x1
         bbox_h = y2 - y1
         resized_generated = cv2.resize(generated_frame, (bbox_w, bbox_h))
-        original_region = raw_frame[y1:y2, x1:x2].copy()
+        original_region = np.asarray(raw_frame.crop((x1, y1, x2, y2)).convert("RGB"))
         blended_region = apply_edge_mask(
-            resized_generated.astype(np.float32),
-            original_region.astype(np.float32),
+            resized_generated,
+            original_region,
             edge_margin=8,
             blur_kernel_size=17,
             is_up_all=(y1 == 0),
-            is_below_all=(y2 >= raw_frame.shape[0]),
+            is_below_all=(y2 >= raw_frame.height),
             is_left_all=(x1 == 0),
-            is_right_all=(x2 >= raw_frame.shape[1]),
+            is_right_all=(x2 >= raw_frame.width),
         )
-        raw_frame[y1:y2, x1:x2] = blended_region
-        result_frames.append(Image.fromarray(raw_frame))
+        result = Image.fromarray(blended_region)
+        if not regions_only:
+            full = raw_frame.convert("RGB")
+            full.paste(result, (x1, y1))
+            result = full
+        result_frames.append(result)
     return result_frames

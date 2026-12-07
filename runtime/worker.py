@@ -33,9 +33,9 @@ def run(config_path, gpu):
                 if hashlib.sha256(config_path.read_bytes()).hexdigest() != signature:
                     raise RuntimeError("Resident model configuration changed; restart the service")
                 arguments = SimpleNamespace(source=request["source"], output=str(output), config=str(config_path),
-                    source_filename=request.get("source_filename"),
+                    source_filename=request.get("source_filename"), keep_final_only=request.get("keep_final_only", False),
                     gpu=request.get("gpu", gpu), source_language=request["source_language"], target_language=request["target_language"],
-                    resume=request["resume"], analysis_plan=None,
+                    output_mode=request.get("output_mode", "dubbing"), resume=request["resume"], analysis_plan=None,
                     source_audio_manifest=None, dialogue=None, merge_speaker_turns=None)
                 run_pipeline(arguments, execute=pool.execute)
                 result = {"type": "done", "id": request["id"], "ok": True}

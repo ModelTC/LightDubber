@@ -1,9 +1,12 @@
 """Persist browser sessions, shared uploads and the classic job queue in SQLite."""
 
 import hashlib
+import json
+import logging
 import math
 import os
 import secrets
+import shutil
 import sqlite3
 import sys
 import time
@@ -24,6 +27,8 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DUB_DATA_DIR", ROOT / "outputs/web")))
     config: Path = field(default_factory=lambda: Path(os.environ.get("DUB_CONFIG", ROOT / "config.local.json")))
     gpus: tuple[int, ...] = field(default_factory=lambda: tuple(int(value) for value in os.environ.get("DUB_GPUS", "0").split(",")))
+    jobs_per_gpu: int = field(default_factory=lambda: int(os.environ.get("DUB_JOBS_PER_GPU", "2")))
+    keep_final_only: bool = field(default_factory=lambda: os.getenv("DUB_KEEP_FINAL_ONLY") == "1")
     python: str = field(default_factory=lambda: os.environ.get("DUB_PYTHON", sys.executable))
     max_upload_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_UPLOAD_MB", "1024")) * 1024**2)
     max_duration_seconds: float = field(default_factory=lambda: float(os.environ.get("DUB_MAX_DURATION_SECONDS", "0")))
@@ -38,7 +43,7 @@ class Settings:
         self.data_dir = self.data_dir.resolve()
         self.config = self.config.resolve()
         if (not self.gpus or len(set(self.gpus)) != len(self.gpus) or min(self.gpus) < 0 or
-                min(self.max_upload_bytes, self.chunk_bytes, self.max_pending, self.session_pending, self.max_concurrent_uploads) <= 0 or
+                min(self.jobs_per_gpu, self.max_upload_bytes, self.chunk_bytes, self.max_pending, self.session_pending, self.max_concurrent_uploads) <= 0 or
                 not math.isfinite(self.max_duration_seconds) or self.max_duration_seconds < 0):
             raise ValueError("GPU and queue/upload limits must be valid; duration limit must be nonnegative")
 
@@ -67,6 +72,13 @@ class Store:
                     created_at REAL NOT NULL, updated_at REAL NOT NULL,
                     recoveries INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
             """)
+        with self.connection(write=True) as db:
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            if "output_mode" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN output_mode TEXT NOT NULL DEFAULT 'dubbing'")
+            if "delivery" not in columns:
+                # NULL retains the existing job's artifacts. Compact jobs start with an empty summary.
+                db.execute("ALTER TABLE jobs ADD COLUMN delivery TEXT")
         self.path.chmod(0o600)
 
     @contextmanager
@@ -86,7 +98,7 @@ class Store:
 
     def job(self, job_id, owner=None):
         with self.connection() as db:
-            row = db.execute("SELECT j.*, u.filename FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT j.*, u.filename, u.status AS upload_status FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.id=?", (job_id,)).fetchone()
         if row is None or owner is not None and row["owner"] != owner:
             raise HTTPException(404, "任务不存在")
         return row
@@ -117,6 +129,61 @@ class Store:
 
     def output(self, job_id):
         return self.settings.data_dir / "jobs" / job_id / "output"
+
+    @staticmethod
+    def original_name(filename):
+        return "original" + Path(filename).suffix.lower()
+
+    def release_files(self, job_id):
+        """Reclaim a terminal compact job. Its database summary is committed before any unlink."""
+        row = self.job(job_id)
+        if row["delivery"] is None or row["upload_status"] == "released" or row["status"] not in ("succeeded", "failed", "canceled"):
+            return
+        output = self.output(job_id)
+        succeeded = row["status"] == "succeeded"
+        if succeeded:
+            delivery = json.loads(row["delivery"])
+            keep = {"source.txt", "translated.txt", delivery["result_video_file"]}
+            original = output / self.original_name(row["filename"])
+            upload = self.upload_path(row["upload_id"])
+            outputs_ready = not (output.parent.is_symlink() or output.is_symlink()) and all(
+                (output / name).is_file() and not (output / name).is_symlink() for name in keep)
+            if outputs_ready:
+                if upload.is_file() and not upload.is_symlink():
+                    # The job is already committed. A restart after this atomic move resumes cleanup.
+                    upload.replace(original)
+                if original.is_file() and not original.is_symlink():
+                    keep.add(original.name)
+                elif delivery.get("original_video_file"):
+                    outputs_ready = False
+            if not outputs_ready:
+                with self.connection(write=True) as db:
+                    db.execute("UPDATE jobs SET status='failed', error=?, updated_at=? WHERE id=?",
+                               ("交付文件缺失，请重新提交", time.time(), job_id))
+                succeeded = False
+        if succeeded:
+            for path in output.iterdir():
+                if path.name not in keep:
+                    remove_owned_path(path)
+            for path in output.parent.iterdir():
+                if path != output:
+                    remove_owned_path(path)
+        else:
+            remove_owned_path(output.parent)
+        remove_owned_path(self.upload_path(row["upload_id"]).parent)
+        with self.connection(write=True) as db:
+            db.execute("UPDATE uploads SET status='released' WHERE id=?", (row["upload_id"],))
+
+    def recover_cleanup(self):
+        with self.connection() as db:
+            rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "
+                              "WHERE j.delivery IS NOT NULL AND j.status IN ('succeeded','failed','canceled') "
+                              "AND u.status!='released'").fetchall()
+        for row in rows:
+            try:
+                self.release_files(row["id"])
+            except OSError:
+                logging.exception("Cannot reclaim files for job %s", row["id"])
 
     def capacity(self, db, owner, include_uploads=False):
         pending = "SELECT owner FROM jobs WHERE status IN ('queued','running')"
@@ -150,3 +217,10 @@ class Store:
             if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), row["csrf"]):
                 raise HTTPException(403, "请求校验失败，请刷新页面")
         return owner
+
+
+def remove_owned_path(path):
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)

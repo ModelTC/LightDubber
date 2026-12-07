@@ -1,6 +1,8 @@
 """Local Transformers adapters for Qwen3 speech and Nemotron 3 diarization."""
 
+import os
 from functools import partial
+from itertools import islice
 from pathlib import Path
 
 from runtime.models import get
@@ -18,6 +20,20 @@ from stages.recognition.utils import (
 )
 
 
+def load_recognizer(factory, path, device, dtype, **kwargs):
+    from stages.checkpoints import is_packed
+
+    if is_packed(path):
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig
+        from stages.fp8 import load_packed_model
+
+        with init_empty_weights(include_buffers=False):
+            model = factory.from_config(AutoConfig.from_pretrained(path, local_files_only=True), dtype=dtype, **kwargs)
+        return load_packed_model(model, path, device)
+    return factory.from_pretrained(path, local_files_only=True, dtype=dtype, **kwargs).to(device).eval()
+
+
 def qwen_asr(model_path, device):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
@@ -27,9 +43,10 @@ def qwen_asr(model_path, device):
 
     def load():
         processor = AutoProcessor.from_pretrained(path, local_files_only=True)
-        model = AutoModelForMultimodalLM.from_pretrained(
-            path, local_files_only=True, dtype=getattr(torch, dtype),
-            attn_implementation="sdpa").to(device).eval()
+        model = load_recognizer(AutoModelForMultimodalLM, path, device, getattr(torch, dtype), attn_implementation="sdpa")
+        if device.startswith("cuda") and os.getenv("LIGHTDUBBER_ASR_CUDA_GRAPH") == "1":
+            from stages.recognition.decode import ASRDecodeGraph
+            model.dubbing_decoder = ASRDecodeGraph(model)
         return model, processor
 
     return get(("qwen3_asr", path, device, dtype), load)
@@ -44,8 +61,7 @@ def nemotron3_model(model_path, device):
 
     def load():
         processor = AutoProcessor.from_pretrained(path, local_files_only=True)
-        model = AutoModelForAudioFrameClassification.from_pretrained(
-            path, local_files_only=True, dtype=getattr(torch, dtype)).to(device).eval()
+        model = load_recognizer(AutoModelForAudioFrameClassification, path, device, getattr(torch, dtype))
         return model, processor
 
     return get(("nemotron3", path, device, dtype), load)
@@ -62,27 +78,35 @@ class QwenForcedAligner:
 
         def load():
             processor = AutoProcessor.from_pretrained(path, local_files_only=True)
-            model = AutoModelForTokenClassification.from_pretrained(
-                path, local_files_only=True, dtype=getattr(torch, dtype),
-                attn_implementation="sdpa").to(device).eval()
+            model = load_recognizer(AutoModelForTokenClassification, path, device, getattr(torch, dtype),
+                                    attn_implementation="sdpa")
             return model, processor
 
         self.model, self.processor = get(("qwen3_aligner", path, device, dtype), load)
 
     def align(self, audio, text, language):
-        alignment_text, groups = prepare_alignment_text(
-            text, language, partial(self.processor.split_words_for_alignment, language=LANGUAGES[language]))
-        inputs, word_lists = self.processor.prepare_forced_aligner_inputs(
-            audio=str(audio) if isinstance(audio, Path) else audio, transcript=alignment_text, language=LANGUAGES[language])
+        return self.align_batch([(audio, text, language)])[0]
+
+    def align_batch(self, requests):
+        audios, texts, languages, word_groups = [], [], [], []
+        for audio, text, language in requests:
+            name = LANGUAGES[language]
+            alignment_text, groups = prepare_alignment_text(
+                text, language, partial(self.processor.split_words_for_alignment, language=name))
+            audios.append(str(audio) if isinstance(audio, Path) else audio)
+            texts.append(alignment_text)
+            languages.append(name)
+            word_groups.append(groups)
+        inputs, word_lists = self.processor.prepare_forced_aligner_inputs(audio=audios, transcript=texts, language=languages)
         inputs = inputs.to(self.model.device, self.model.dtype)
         with self.torch.inference_mode():
             outputs = self.model(**inputs)
         stamps = self.processor.decode_forced_alignment(
             logits=outputs.logits, input_ids=inputs["input_ids"], word_lists=word_lists,
-            timestamp_token_id=self.model.config.timestamp_token_id)[0]
-        words = [{"word": row["text"], "start": float(row["start_time"]), "end": float(row["end_time"])}
-                 for row in stamps]
-        return restore_word_times(words, groups)
+            timestamp_token_id=self.model.config.timestamp_token_id)
+        return [restore_word_times([{"word": row["text"], "start": float(row["start_time"]),
+                                     "end": float(row["end_time"])} for row in words], groups)
+                for words, groups in zip(stamps, word_groups, strict=True)]
 
     def close(self):
         del self.model, self.processor
@@ -93,19 +117,57 @@ class TranscriptLimitError(RuntimeError):
     """Recognition did not finish within the requested token budget."""
 
 
-def recognize_qwen3(model, processor, clip, language, *, max_new_tokens=1024):
-    import torch
+def asr_batch_size(device):
+    return max(1, min(4, int(os.environ.get("LIGHTDUBBER_ASR_BATCH_SIZE", "4")))) if device.startswith("cuda") else 1
 
-    request = {"audio": clip}
+
+def recognize_qwen3(model, processor, clip, language, *, max_new_tokens=1024):
+    return recognize_batch(model, processor, [clip], language, max_new_tokens=max_new_tokens)[0]
+
+
+def recognize_batch(model, processor, clips, language, *, max_new_tokens=1024):
+    import torch
+    from stages.recognition.decode import ASRDecodeGraph
+
+    request = {"audio": clips}
     if language != "auto":
         request["language"] = LANGUAGES[language]
     inputs = processor.apply_transcription_request(**request).to(model.device, model.dtype)
     with torch.inference_mode():
-        generated = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-    generated = generated[:, inputs["input_ids"].shape[1]:]
+        graph = getattr(model, "dubbing_decoder", None)
+        if graph is not None and len(clips) > 1 and len(clips) == asr_batch_size(str(model.device)):
+            # Keep just one additional static cache per worker.
+            batch_graph = getattr(model, "dubbing_batch_decoder", None)
+            if batch_graph is None:
+                batch_graph = model.dubbing_batch_decoder = ASRDecodeGraph(model, batch_size=len(clips))
+            graph = batch_graph
+        if graph is not None and graph.supports(inputs, max_new_tokens):
+            generated = graph.generate(inputs, max_new_tokens)
+        else:
+            generated = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+            generated = generated[:, inputs["input_ids"].shape[1]:]
     if generated.shape[1] >= max_new_tokens:
         raise TranscriptLimitError("Qwen3-ASR reached its output limit; refusing a truncated transcript")
-    return processor.decode(generated, return_format="parsed")[0]
+    return processor.decode(generated, return_format="parsed")
+
+
+def window_batches(items, size, predict):
+    import torch
+
+    iterator = iter(items)
+    while batch := list(islice(iterator, size)):
+        try:
+            predictions = predict(batch)
+        except torch.cuda.OutOfMemoryError:
+            if len(batch) == 1:
+                raise
+        else:
+            yield from zip(batch, predictions, strict=True)
+            continue
+        # Release failed batch temporaries before retrying its original windows individually.
+        torch.cuda.empty_cache()
+        size = 1
+        yield from window_batches(batch, size, predict)
 
 
 def transcribe_qwen3(waveform, *, asr_model, align_model, language, device="cuda:0", turns=()):
@@ -114,11 +176,15 @@ def transcribe_qwen3(waveform, *, asr_model, align_model, language, device="cuda
     source_language = language
     model, processor = qwen_asr(asr_model, device)
 
+    batch_size = asr_batch_size(device)
+    regions = transcription_windows(len(waveform) / SAMPLE_RATE)
+    requests = ((r, waveform[round(r["start"] * SAMPLE_RATE):round(r["end"] * SAMPLE_RATE)]) for r in regions)
     clips = []
     try:
-        for region in transcription_windows(len(waveform) / SAMPLE_RATE):
-            clip = waveform[round(region["start"] * SAMPLE_RATE):round(region["end"] * SAMPLE_RATE)]
-            parsed = recognize_qwen3(model, processor, clip, source_language)
+        def predict(batch):
+            return recognize_batch(model, processor, [clip for _, clip in batch], source_language)
+
+        for (region, clip), parsed in window_batches(requests, batch_size, predict):
             transcript = parsed["transcription"].strip()
             if not transcript:
                 continue
@@ -153,8 +219,10 @@ def transcribe_qwen3(waveform, *, asr_model, align_model, language, device="cuda
     if clips:
         aligner = QwenForcedAligner(align_model, device)
         try:
-            for region, clip, transcript, clip_language in clips:
-                raw = aligner.align(clip, transcript, clip_language)
+            def align(batch):
+                return aligner.align_batch([row[1:] for row in batch])
+
+            for (region, clip, transcript, clip_language), raw in window_batches(clips, batch_size, align):
                 offset = region["start"]
                 diagnostic = {**region, "text": transcript, "raw_time_origin_seconds": offset,
                               "primary_raw_words": raw, "quality": alignment_quality(raw, transcript),

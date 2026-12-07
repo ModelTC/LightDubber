@@ -138,7 +138,7 @@ def run_directory(root, mode):
     return run
 
 
-def start_models(services, config, backend, workers, checkout, timeout):
+def start_models(services, config, backend, workers, checkout, timeout, *, tbdub_config=None, tbdub_model_dir=None):
     models = Path(config["models_dir"])
     waits = []
     if backend == "local":
@@ -152,12 +152,13 @@ def start_models(services, config, backend, workers, checkout, timeout):
         services.start("translation", ["bash", "scripts/serve_translation.sh"], env=env)
         waits.append(("translation", config["translation_url"] + "/models",
                       lambda data: any(model["id"] == config["translation_model"] for model in data["data"])))
-    python = executable(os.getenv("TBDUB_PYTHON", config["python"]))
+    tbdub_python = ROOT / ".venv-tbdub/bin/python" if tbdub_config else config["python"]
+    python = executable(os.getenv("TBDUB_PYTHON", tbdub_python))
     for gpu, port, metric in workers:
         name = f"tbdub-{port}"
         env = dict(GPU_ID=gpu, HOST="127.0.0.1", PORT=str(port), METRIC_PORT=str(metric), PYTHON_BIN=python,
-                   LIGHTX2V_PATH=str(checkout), MODEL_PATH=str(models / "tbdub"),
-                   CONFIG_PATH=str(ROOT / "configs/tbdub_server.json"),
+                   LIGHTX2V_PATH=str(checkout), MODEL_PATH=str(tbdub_model_dir or models / "tbdub"),
+                   CONFIG_PATH=str(tbdub_config or ROOT / "configs/tbdub_server.json"),
                    LIGHTX2V_CACHE_DIR=str(services.directory / "tbdub-cache" / str(port)),
                    HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         services.start(name, ["bash", "scripts/serve_lipsync.sh"], env=env, replica=True)

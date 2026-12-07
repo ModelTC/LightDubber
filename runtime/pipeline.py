@@ -1,13 +1,14 @@
 """Typed stage orchestration shared by command-line and resident workers."""
 
 import math
+import os
 import shutil
 from pathlib import Path
 
 from runtime.config import load_config, tbdub_endpoints
 from runtime.execution import FunctionCall, serializable
 from runtime.job import Job
-from runtime.languages import LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
 from runtime.paths import JobPaths
 from runtime.utils import read_json, write_json
 from stages.lipsync import VISUAL_WINDOW_POLICY
@@ -23,12 +24,16 @@ def configure(args, resident):
         value = getattr(args, key, None)
         if value is not None:
             config[key] = value
-    if not config.get("target_language") or config["target_language"] not in LANGUAGES:
+    mode = getattr(args, "output_mode", None) or config.get("output_mode", "dubbing")
+    if mode != "dubbing":
+        raise ValueError(f"Unknown output mode {mode!r}")
+    config["output_mode"] = mode
+    if config.get("target_language") not in DUBBING_LANGUAGES:
         raise ValueError("Specify a supported target language")
     source = config["source_language"]
-    if source not in ("auto", *LANGUAGES):
+    if source not in ("auto", *SOURCE_LANGUAGES):
         raise ValueError(f"Unsupported source language {source!r}")
-    if source != "auto" and source == config["target_language"]:
+    if source == config["target_language"]:
         raise ValueError("Source and target languages must differ")
     config["duration_mode"] = "fixed"
     for key in ("context_seconds", "transition_seconds"):
@@ -60,7 +65,7 @@ def other_source_languages(audio_path, audio_result, target_language):
     if not fingerprint or windows.get("audio_sha256") != fingerprint:
         return set()
     return {row["language"] for row in windows.get("asr_segments", [])
-            if row.get("language") in LANGUAGES and row["language"] != target_language}
+            if row.get("language") in SOURCE_LANGUAGES and row["language"] != target_language}
 
 
 class Pipeline:
@@ -85,6 +90,8 @@ class Pipeline:
         write_json(self.paths.state, self.state)
 
     def stage(self, name, role, module, expected, *, gpu=False, **parameters):
+        if getattr(self.args, "keep_final_only", False) and (self.paths.root.parent / ".cancel").exists():
+            raise RuntimeError("Dubbing job canceled")
         call = FunctionCall(module, "run_stage", serializable(parameters))
         self.job.stage(name, self.config[f"{role}_python"], call, expected, gpu=gpu)
 
@@ -97,8 +104,18 @@ class Pipeline:
             return False
         final = self.paths.original_copy(getattr(self.args, "source_filename", None) or self.inputs.source.name)
         temporary = final.with_suffix(final.suffix + ".tmp")
-        shutil.copyfile(self.inputs.source, temporary)
+        temporary.unlink(missing_ok=True)
+        if getattr(self.args, "keep_final_only", False):
+            try:
+                os.link(self.inputs.source, temporary)
+            except OSError:
+                shutil.copyfile(self.inputs.source, temporary)
+        else:
+            shutil.copyfile(self.inputs.source, temporary)
         temporary.replace(final)
+        transcript = "".join(f"{segment['text']}\n" for segment in audio["segments"])
+        for name in ("source.txt", "translated.txt"):
+            (self.paths.root / name).write_text(transcript, encoding="utf-8")
         write_json(self.paths.report, {
             "status": "complete", "automatic": True, "source_language": language,
             "source_languages": [language], "target_language": language, "video_mode": "preserve_original", "delivery_policy": "original_unchanged",
@@ -130,8 +147,7 @@ class Pipeline:
                 raise ValueError("Cached analysis uses an older visual binding policy; rebuild the analysis plan")
             return None if self.preserve_same_language(plan["selected_audio_result"]) else plan
         self.stage("prepare", "video", "stages.prepare.run", p.media,
-                   video=self.inputs.source,
-                   work_dir=p.work, max_side=c["max_side"])
+                   video=self.inputs.source, work_dir=p.work, max_side=c["max_side"])
         self.stage("audio_nemotron3", "audio", "stages.recognition.run", p.recognition, gpu=True,
                    audio=p.source_audio, output=p.recognition, asr_model=c["asr_model"],
                    align_model=c["alignment_model"], diar_model=c["diar_model"], language=c["source_language"])
@@ -142,6 +158,9 @@ class Pipeline:
                    s3fd_model=c["s3fd_model"], loconet_model=c["loconet_model"],
                    detection_scale=c.get("detection_scale", 1.), confidence=c.get("detection_confidence", .5),
                    grounding_model=c.get("grounding_model"))
+        frames = p.vision_work / "frames"
+        if getattr(self.args, "keep_final_only", False) and frames.is_dir():
+            shutil.rmtree(frames)
         self.stage("identity", "identity", "stages.speakers.identity", p.identity,
                    video=p.working_video, vision=p.vision, model_dir=c["identity_model"], output=p.identity)
         self.stage("fusion", "video", "stages.speakers.bind", p.plan,
@@ -155,7 +174,7 @@ class Pipeline:
     def validate_analysis(self, plan):
         selected_audio = read_json(plan["selected_audio_result"])
         language = selected_audio["language"]
-        if language not in LANGUAGES:
+        if language not in SOURCE_LANGUAGES:
             raise ValueError(f"Detected source language {language!r} is unsupported")
         requested = self.config["source_language"]
         if requested != "auto" and requested != language:
@@ -236,7 +255,7 @@ class Pipeline:
         c, p = self.config, self.paths
         self.stage("compose", "video", "stages.postprocess.run", p.compose,
                    plan=p.native_plan, manifest=p.render_manifest, output=p.final,
-                   comparison=p.comparison if c["comparison"] else None,
+                   comparison=p.comparison if c["comparison"] and not getattr(self.args, "keep_final_only", False) else None,
                    transition_seconds=c["transition_seconds"])
         self.stage("report", "video", "stages.postprocess.report", p.report, run_dir=p.root)
 

@@ -49,16 +49,21 @@ def summarize_timings(output):
     if not rounds:
         return None
     result = {"measurement": "accumulated_request_latency", "rounds": rounds,
-              "translation_seconds": 0., "translation_requests": 0,
-              "tts_seconds": 0., "tts_batches": 0, "tts_requested_utterances": 0, "tts_cache_hits": 0}
+              "translation_seconds": 0., "translation_wall_seconds": 0., "translation_requests": 0,
+              "tts_seconds": 0., "tts_batches": 0, "tts_requested_utterances": 0, "tts_cache_hits": 0,
+              "qwen_microbatches": 0, "qwen_microbatch_rows": 0}
     for row in rounds:
         translation, tts = row.get("translation", {}), row.get("tts", {})
         result["translation_seconds"] += translation.get("seconds", 0.)
+        result["translation_wall_seconds"] += row.get("translation_wall", translation).get("seconds", 0.)
         result["translation_requests"] += translation.get("calls", 0)
         result["tts_seconds"] += tts.get("seconds", 0.)
         result["tts_batches"] += tts.get("calls", 0)
         result["tts_requested_utterances"] += tts.get("utterances", 0)
         result["tts_cache_hits"] += row.get("tts_cache", {}).get("utterances", 0)
+        microbatch = row.get("qwen_microbatch", {})
+        result["qwen_microbatches"] += microbatch.get("calls", 0)
+        result["qwen_microbatch_rows"] += microbatch.get("utterances", 0)
     return result
 
 

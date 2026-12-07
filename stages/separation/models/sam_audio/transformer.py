@@ -133,11 +133,15 @@ class Attention(nn.Module):
         rope: Optional[RotaryEmbedding] = None,
     ):
         # x: B, T, E
-        xq = self.wq(x)
-        if cross_x is not None:
-            xk, xv = self.wk(cross_x), self.wv(cross_x)
+        if hasattr(self, "qkv"):
+            sizes = (self.n_heads * self.head_dim, self.n_kv_heads * self.head_dim, self.n_kv_heads * self.head_dim)
+            xq, xk, xv = self.qkv(x).split(sizes, dim=-1)
+        elif hasattr(self, "kv"):
+            xq = self.wq(x)
+            xk, xv = self.kv(cross_x).chunk(2, dim=-1)
         else:
-            xk, xv = self.wk(x), self.wv(x)
+            context = x if cross_x is None else cross_x
+            xq, xk, xv = self.wq(x), self.wk(context), self.wv(context)
 
         xk = self.reshape_heads(xk, self.n_kv_heads)
         xv = self.reshape_heads(xv, self.n_kv_heads)
@@ -155,6 +159,10 @@ class Attention(nn.Module):
         if key_padding_mask is not None:
             attn_mask = key_padding_mask[:, None, None, :]
 
+        if hasattr(self, "qkv"):
+            # Interleaved checkpoint heads leave V strided along head_dim. SDPA's
+            # fused CUDA backends require a unit stride in that dimension.
+            xq, xk, xv = xq.contiguous(), xk.contiguous(), xv.contiguous()
         output = F.scaled_dot_product_attention(xq, xk, xv, attn_mask=attn_mask)
 
         output = rearrange(output, "b h n d -> b n (h d)")
@@ -196,12 +204,13 @@ class FeedForward(torch.nn.Module):
         self,
         x,
     ):
-        hidden1 = self.w1(x)
-        if self.swiglu:
-            hidden3 = self.w3(x)
-            hidden = F.silu(hidden1) * hidden3
+        if hasattr(self, "gate_up"):
+            gate, up = self.gate_up(x).chunk(2, dim=-1)
+            hidden = F.silu(gate) * up
+        elif self.swiglu:
+            hidden = F.silu(self.w1(x)) * self.w3(x)
         else:
-            hidden = self.non_linearity(hidden1)
+            hidden = self.non_linearity(self.w1(x))
         hidden = F.dropout(hidden, p=self.dropout, training=self.training)
         return self.w2(hidden)
 
@@ -350,6 +359,20 @@ class DiTBlock(torch.nn.Module):
         self.scale_shift_table = nn.Parameter(
             torch.randn(6, self.dim) / self.dim**0.5,
         )
+
+    def pack_fp8_projections(self):
+        from stages.fp8 import FP8Linear, pack_fp8_linears
+
+        attention, cross, mlp = self.attention, self.cross_attention, self.feed_forward
+        if isinstance(attention.wq, FP8Linear):
+            attention.qkv = pack_fp8_linears(attention.wq, attention.wk, attention.wv)
+            del attention.wq, attention.wk, attention.wv
+        if cross is not None and isinstance(cross.wk, FP8Linear):
+            cross.kv = pack_fp8_linears(cross.wk, cross.wv)
+            del cross.wk, cross.wv
+        if mlp.swiglu and isinstance(mlp.w1, FP8Linear):
+            mlp.gate_up = pack_fp8_linears(mlp.w1, mlp.w3)
+            del mlp.w1, mlp.w3
 
     def forward(
         self,

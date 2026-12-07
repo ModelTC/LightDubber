@@ -13,7 +13,6 @@ from .codec import DACVAE
 from .config import SAMAudioConfig
 from .text_encoder import T5TextEncoder
 from .transformer import DiT
-from .vision_encoder import PerceptionEncoder
 from .processor import Batch
 
 DFLT_ODE_OPT = {"method": "midpoint", "options": {"step_size": 2 / 32}}
@@ -73,11 +72,15 @@ class SAMAudio(torch.nn.Module):
     config_cls = SAMAudioConfig
     revision = None
 
-    def __init__(self, cfg: SAMAudioConfig):
+    def __init__(self, cfg: SAMAudioConfig, *, include_vision=True, load_text_weights=True):
         super().__init__()
         self.audio_codec = DACVAE(cfg.audio_codec)
-        self.text_encoder = T5TextEncoder(cfg.text_encoder)
-        self.vision_encoder = PerceptionEncoder(cfg.vision_encoder)
+        self.text_encoder = T5TextEncoder(cfg.text_encoder, load_weights=load_text_weights)
+        self.vision_dim = cfg.vision_encoder.dim
+        self.vision_encoder = None
+        if include_vision:
+            from .vision_encoder import PerceptionEncoder
+            self.vision_encoder = PerceptionEncoder(cfg.vision_encoder)
         self.transformer = DiT(cfg.transformer)
         self.proj = torch.nn.Linear(cfg.in_channels, cfg.transformer.dim)
         self.align_masked_video = AlignModalities(
@@ -159,13 +162,14 @@ class SAMAudio(torch.nn.Module):
         if text_features is not None:
             memory = self.memory_proj(text_features) + timestep_emb
 
+        dtype = self.transformer.final_layer_scale_shift_table.dtype
         return self.transformer(
-            aligned_inputs,
-            time,
+            aligned_inputs.to(dtype),
+            time.to(dtype),
             padding_mask=audio_pad_mask,
-            memory=memory,
+            memory=memory.to(dtype),
             memory_padding_mask=text_mask,
-        )
+        ).to(noisy_audio.dtype)
 
     def _get_audio_features(self, audios: torch.Tensor):
         audio_features = self.audio_codec(audios).transpose(1, 2)
@@ -174,13 +178,22 @@ class SAMAudio(torch.nn.Module):
     def _get_video_features(self, video, audio_features):
         B, T, _ = audio_features.shape
         if video is None:
-            return audio_features.new_zeros(B, self.vision_encoder.dim, T)
+            return audio_features.new_zeros(B, self.vision_dim, T)
         else:
+            if self.vision_encoder is None:
+                raise ValueError("Masked video requires the SAM vision encoder")
             return self.vision_encoder(video).transpose(1, 2)
 
     def _get_forward_args(self, batch: Batch):
         audio_features = self._get_audio_features(batch.audios)
         text_features, text_mask = self.text_encoder(batch.descriptions)
+        audio_mask = batch.audio_pad_mask
+        if hasattr(self.transformer.layers[0].attention, "qkv"):
+            # Check once per clip. Real padding must still be masked in every ODE step.
+            if audio_mask is not None and bool(audio_mask.all()):
+                audio_mask = None
+            if text_mask is not None and bool(text_mask.all()):
+                text_mask = None
         return {
             "audio_features": audio_features,
             "text_features": text_features,
@@ -188,17 +201,26 @@ class SAMAudio(torch.nn.Module):
             "masked_video_features": self._get_video_features(batch.masked_video, audio_features),
             "anchor_ids": batch.anchor_ids,
             "anchor_alignment": batch.anchor_alignment,
-            "audio_pad_mask": batch.audio_pad_mask,
+            "audio_pad_mask": audio_mask,
         }
 
     @torch.inference_mode()
     def separate(self, batch: Batch, noise: Optional[torch.Tensor] = None,
-                 ode_opt: Dict[str, Any] = DFLT_ODE_OPT) -> SeparationResult:
+                 ode_opt: Dict[str, Any] = DFLT_ODE_OPT, *, seeds=None) -> SeparationResult:
         forward_args = self._get_forward_args(batch)
         audio_features = forward_args["audio_features"]
         batch_size, frames, channels = audio_features.shape
         channels //= 2
-        if noise is None:
+        watermark_generators = None
+        if seeds is not None:
+            if len(seeds) != batch_size or noise is not None:
+                raise ValueError("Supply either noise or one seed per SAM input")
+            noise = torch.empty_like(audio_features)
+            watermark_generators = [torch.Generator(device="cpu").manual_seed(seed) for seed in seeds]
+            for row, seed, cpu_rng in zip(noise, seeds, watermark_generators, strict=True):
+                generator = cpu_rng if row.device.type == "cpu" else torch.Generator(device=row.device).manual_seed(seed)
+                row.normal_(generator=generator)
+        elif noise is None:
             noise = torch.randn_like(audio_features)
 
         def vector_field(time, noisy_audio):
@@ -207,7 +229,8 @@ class SAMAudio(torch.nn.Module):
 
         states = odeint(vector_field, noise, torch.tensor([0.0, 1.0], device=noise.device), **ode_opt)
         generated_features = states[-1].transpose(1, 2)
-        wavs = self.audio_codec.decode(generated_features.reshape(2 * batch_size, channels, frames)).view(
+        wavs = self.audio_codec.decode(generated_features.reshape(2 * batch_size, channels, frames),
+                                       watermark_generators=watermark_generators).view(
             batch_size, 2, -1)
         sizes = self.audio_codec.feature_idx_to_wav_idx(batch.sizes)
         target = self.unbatch(wavs[:, 0].view(batch_size, 1, -1), sizes)

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from time import perf_counter
 from pathlib import Path
 
 from runtime.config import ROOT, normalize_config
@@ -77,6 +78,7 @@ class Job:
                "OMP_NUM_THREADS": "8", "OPENBLAS_NUM_THREADS": "8", "TOKENIZERS_PARALLELISM": "false"}
         log.parent.mkdir(parents=True, exist_ok=True)
         print(f"Running {name}: {log}", flush=True)
+        started = perf_counter()
         try:
             self.execute(python, call, log, env)
         except subprocess.CalledProcessError as error:
@@ -91,5 +93,6 @@ class Job:
             raise RuntimeError(f"{summary} See {log}") from error
         if not expected.is_file():
             raise RuntimeError(f"Stage did not create its output: {expected}")
+        state.setdefault("stage_seconds", {})[name] = round(perf_counter() - started, 3)
         state["completed"].append(name)
         write_json(state_path, state)

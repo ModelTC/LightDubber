@@ -56,26 +56,16 @@ class Detect(object):
         num_priors = prior_data.size(0)
 
         conf_preds = conf_data.view(num, num_priors, self.num_classes).transpose(2, 1)
-        batch_priors = prior_data.view(-1, num_priors, 4).expand(num, num_priors, 4)
-        batch_priors = batch_priors.contiguous().view(-1, 4)
-
-        decoded_boxes = decode(loc_data.view(-1, 4), batch_priors, self.variance)
-        decoded_boxes = decoded_boxes.view(num, num_priors, 4)
-
         output = loc_data.new_zeros(num, self.num_classes, self.top_k, 5)
 
         for i in range(num):
-            boxes = decoded_boxes[i].clone()
-            conf_scores = conf_preds[i].clone()
-
             for cl in range(1, self.num_classes):
-                c_mask = conf_scores[cl].gt(self.conf_thresh)
-                scores = conf_scores[cl][c_mask]
-
-                if scores.dim() == 0:
+                confidence = conf_preds[i, cl]
+                indices = (confidence > self.conf_thresh).nonzero().flatten()
+                if not indices.numel():
                     continue
-                l_mask = c_mask.unsqueeze(1).expand_as(boxes)
-                boxes_ = boxes[l_mask].view(-1, 4)
+                scores = confidence[indices]
+                boxes_ = decode(loc_data[i, indices], prior_data[indices], self.variance)
                 ids, count = nms(boxes_, scores, self.nms_thresh, self.nms_top_k)
                 count = count if count < self.top_k else self.top_k
 

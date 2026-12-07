@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import os
 import wave
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -59,12 +60,13 @@ def render_job(job, frames, client, output):
         raise ValueError("TBDub returned a different crop size")
     # Color correction is done once in LightX2V; these are the native spatial edge masks.
     generated = blend_crop_video_with_ref(generated, crops, 1)
-    pasted = paste_video_back(generated, frames, boxes)
+    regions_only = os.environ.get("DUB_KEEP_FINAL_ONLY") == "1"
+    pasted = paste_video_back(generated, frames, boxes, regions_only=regions_only)
     for index, frame in enumerate(pasted):
         frame.save(directory / f"{index:06d}.png", compress_level=1)
     records = [{**record, "bbox": box} for record, box in zip(job["roi_records"], boxes)]
     return {**job, "roi_records": records, "status": "complete", "frames_rendered": len(pasted),
-            "task_id": task_id, "frame_directory": str(directory)}
+            "task_id": task_id, "frame_directory": str(directory), "regions_only": regions_only}
 
 
 def render_segment(job, plan, client, output, stop):
@@ -130,6 +132,9 @@ def render_plan(plan, output, pool):
                     finished[result["id"]] = result
                     manifest["jobs"] = [finished[j["id"]] for j in jobs if j["id"] in finished]
                     write_json(manifest_path, manifest)
+                    if result["regions_only"]:
+                        for name in ("input.mp4", "generated.mp4"):
+                            (Path(result["frame_directory"]) / name).unlink(missing_ok=True)
             finally:
                 stop.set()
         if error is not None:

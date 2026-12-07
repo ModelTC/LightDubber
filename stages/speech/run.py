@@ -17,7 +17,7 @@ from runtime.clients import Translator
 from runtime.execution import call_function
 
 from stages.speech.clause_timing import align_clauses, natural_pause_limit, source_clause_anchors, trim_unanchored_pauses
-from stages.speech.model import create_speech_model, synthesis_metadata_path
+from stages.speech.model import create_speech_model, qwen_resume_request, synthesis_metadata_path
 from stages.speech.source_timing import MAX_VOICE_REFERENCE_SECONDS, refine_source_intervals
 from stages.speech.review import review_translations
 from stages.speech.timing import (MAX_TEMPO, NATURAL_DURATION_TOLERANCE, TIMING_POLICY, SourcePauses,
@@ -367,12 +367,9 @@ def translate_one(record, *, conversation, config, output):
 def parallel_translation(function, records, output, workers=4):
     """Bound outstanding requests and preserve dialogue order."""
     started = time.perf_counter()
-    results = []
     try:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="translation") as executor:
-            for start in range(0, len(records), workers):
-                results.extend(executor.map(function, records[start:start + workers]))
-        return results
+            return list(executor.map(function, records))
     finally:
         if output is not None:
             record_timing(output, "translation_wall", time.perf_counter() - started, len(records))
@@ -464,6 +461,8 @@ def synthesize(records, references, config, output, attempt=0, *, voice_clone_ca
         rows.append({"path": str(path), "text": record["target_text"], "reference": reference.get("path"),
                      "reference_text": reference.get("text", ""), "seed": seed,
                      "x_vector_only_mode": config.qwen_x_vector_only_mode})
+        if config.tts_backend == "qwen3tts":
+            rows[-1]["reference_signature"] = settings["reference"]
         for name in ("reference_language", "max_generation_seconds"):
             if name in settings:
                 rows[-1][name] = settings[name]
@@ -482,6 +481,8 @@ def synthesize(records, references, config, output, attempt=0, *, voice_clone_ca
         if config.tts_backend == "lightx2v":
             batch.update(source_language=config.source_language,
                          voice_clone_cache_dir=str(voice_clone_cache_dir or output / "voice_clones"))
+        elif config.tts_backend == "qwen3tts":
+            batch = qwen_resume_request(request, batch)
         write_json(request, batch)
         missing = sum(not Path(row["path"]).is_file() for row in rows)
         if missing:
@@ -773,20 +774,13 @@ def review_fitted_dialogue(records, references, plan, config, output):
     return reviewed, summary
 
 
-def place_clause_pauses(row, audio, output, aligner, language):
+def place_clause_pauses(row, audio, output, words=None):
     """Move clause boundaries through quiet audio, keeping all spoken samples."""
     if not row.get("clause_anchors"):
         return row, audio
     rate = 48000
     first = round(row["start"] * rate)
-    if aligner is not None:
-        from scipy.signal import resample_poly
-
-        try:
-            words = aligner.align(resample_poly(audio.mean(axis=1), 1, 3), row["target_text"], language)
-        except (RuntimeError, ValueError) as error:
-            print(f"Target alignment unavailable for {row['id']}: {type(error).__name__}", flush=True)
-            return row, audio
+    if words is not None:
         row = {**row, "target_words": words}
     placed, adjustments = align_clauses(audio, rate, first, row)
     row.pop("target_words", None)
@@ -806,6 +800,41 @@ def place_clause_pauses(row, audio, output, aligner, language):
     return row, placed
 
 
+def retimed_dialogue(records, output, aligner, language, failures):
+    from scipy.signal import resample_poly
+
+    for start in range(0, len(records), 4):
+        batch, requests, keys = [], [], []
+        for record in records[start:start + 4]:
+            fit = ((record, None) if record["status"] == "preserve_original" else
+                   align_record(record, output, allow_failure=True, trim_synthetic_tail=True))
+            if fit is None:
+                failures.append(duration_fit_issue(record, required_tempo(record), "rendered_speech_exceeds_window"))
+                continue
+            row, audio = fit
+            batch.append((record, row, audio))
+            if aligner is not None and audio is not None and row.get("clause_anchors"):
+                keys.append(row["id"])
+                requests.append((resample_poly(audio.mean(axis=1), 1, 3), row["target_text"], language))
+        words = {}
+        if requests:
+            try:
+                words = dict(zip(keys, aligner.align_batch(requests), strict=True))
+            except (RuntimeError, ValueError) as error:
+                print(f"Target alignment batch unavailable for {keys}: {type(error).__name__}", flush=True)
+            if len(requests) > 1 and not words:
+                # Release the failed batch's traceback and GPU temporaries before retry.
+                for key, request in zip(keys, requests):
+                    try:
+                        words[key] = aligner.align(*request)
+                    except (RuntimeError, ValueError) as error:
+                        print(f"Target alignment unavailable for {key}: {type(error).__name__}", flush=True)
+        for record, row, audio in batch:
+            if audio is not None and (aligner is None or row["id"] in words):
+                row, audio = place_clause_pauses(row, audio, output, words.get(row["id"]))
+            yield record, row, audio
+
+
 def assemble(records, references, plan, config, output):
     duration = plan["frames"] / plan["fps"]
     samples = round(duration * 48000)
@@ -823,22 +852,13 @@ def assemble(records, references, plan, config, output):
         except (OSError, RuntimeError, ValueError) as error:
             print(f"Target word alignment unavailable: {type(error).__name__}", flush=True)
     try:
-        for record in records:
-            if record["status"] == "preserve_original":
-                row, aligned = record, None
-            else:
-                fit = align_record(record, output, allow_failure=True, trim_synthetic_tail=True)
-                if fit is None:
-                    failures.append(duration_fit_issue(record, required_tempo(record), "rendered_speech_exceeds_window"))
-                    continue
-                row, aligned = fit
+        for record, row, aligned in retimed_dialogue(records, output, aligner, config.target_language, failures):
             if aligned is None:
                 save_record(output, preserve(record, row["reason"]))
                 row = {**row, "attempted_target_text": row.get("target_text")}
                 row.update(status="preserve_original", source_interval={"start": record["start"], "end": record["end"]},
                            start=record["start"], end=record["end"], target_text=None)
             else:
-                row, aligned = place_clause_pauses(row, aligned, output, aligner, config.target_language)
                 first, last = round(row["start"] * 48000), round(row["end"] * 48000)
                 tracks[record["speaker_id"]][first:last] += aligned
                 save_record(output, {**record, "status": "translated"})
@@ -904,10 +924,19 @@ def assemble(records, references, plan, config, output):
 
 
 def assemble_worker(request_path):
+    import torch
+    from runtime.models import is_enabled
+
     request = json.loads(Path(request_path).read_text())
     output = Path(request["output"])
-    result = assemble(request["records"], request["references"], request["plan"],
-                      SpeechRequest(**request["config"]), output)
+    config = SpeechRequest(**request["config"])
+    resident_cuda = is_enabled() and torch.cuda.is_initialized()
+    if resident_cuda and config.tts_backend == "qwen3tts" and config.tts_python != sys.executable:
+        # All takes are complete. Release the separate TTS interpreter's scratch space on this card.
+        call_function(config.tts_python, "torch.cuda", "empty_cache", {})
+    result = assemble(request["records"], request["references"], request["plan"], config, output)
+    if resident_cuda:
+        torch.cuda.empty_cache()
     write_json(output / "assembly_result.json", result)
 
 

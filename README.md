@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="#quick-start"><img src="https://img.shields.io/badge/Python-3.11-234c41?style=flat-square" alt="Python 3.11" /></a>
-  <a href="#features"><img src="https://img.shields.io/badge/Languages-10-477866?style=flat-square" alt="10 target languages" /></a>
+  <a href="#features"><img src="https://img.shields.io/badge/Dubbing_languages-10-477866?style=flat-square" alt="10 dubbing target languages" /></a>
   <a href="https://github.com/ModelTC/LightX2V"><img src="https://img.shields.io/badge/Lip--sync-LightX2V-234c41?style=flat-square" alt="Lip-sync powered by LightX2V" /></a>
 </p>
 
@@ -43,14 +43,23 @@ From interviews and dialogue scenes to single-speaker presentations, LightDubber
 | :-- | :-- |
 | **Multiple speakers** | Associate dialogue with on-screen characters using voice, face identity, and visual speaking cues. |
 | **Across shot changes** | Match recurring faces across shots and plan lip-sync edits within each shot's boundaries. |
-| **Contextual translation** | Translate into 10 target languages using surrounding dialogue and speaker history as context, with automatic source-language detection. |
+| **Contextual translation** | Translate each speaker’s lines using the surrounding dialogue and earlier turns. |
 | **Voice cloning & lip sync** | Clone each speaker's voice with local Qwen3-TTS or Fish Audio S2 Pro through LightX2V Studio, then drive the matched face with the dubbed speech. |
 | **Duration-aware dialogue** | Write concise translations, measure synthesized speech, and use available pauses to fit the original timeline. |
 | **Background ambience** | Separate dialogue from background audio, then remix the new voices with the source music and ambient sound. |
 | **Local models or APIs** | Choose local inference or translation/TTS APIs independently, and replace individual models without rewriting the workflow. |
 | **Web UI, Studio & CLI** | Queue videos in the one-click UI, correct intermediate results on the Studio canvas, or run the pipeline from the command line. |
 
-**Languages:** Chinese · English · Japanese · Korean · German · French · Russian · Portuguese · Spanish · Italian
+### Language support
+
+The API accepts 11 source languages for recognition and alignment. Local Qwen3-TTS voice cloning supports 10 target languages.
+
+| Use | Supported languages |
+| --- | --- |
+| Dubbing targets (10), `target_language` | Chinese (`zh`), English (`en`), Japanese (`ja`), Korean (`ko`), German (`de`), French (`fr`), Russian (`ru`), Portuguese (`pt`), Spanish (`es`) and Italian (`it`). [Qwen3-TTS model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) |
+| Source audio (11), `source_language` | The ten dubbing languages plus Cantonese (`yue`) support recognition and word-level alignment. The default, `auto`, detects the input language. [Qwen3-ForcedAligner model card](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) |
+
+To populate a client language selector, read `source_languages` and `target_languages.dubbing` from `GET /api/bootstrap`.
 
 <a id="demo"></a>
 ## Demo
@@ -123,9 +132,29 @@ The launcher starts the local model services required by the selected mode. For 
 
 The Studio editor uses local models by default and accepts `--backend api` for hosted translation and speech. Add `--public` to share the web UI. [GPU allocation, service logs, and shutdown](docs/installation.md#operations) · [Studio editor guide (Chinese)](docs/studio.md)
 
+### Dubbing API on eight L40S GPUs
+
+Each worker runs the full video pipeline in order. TokenHub translates the dialogue, local Qwen3-TTS clones the speakers’ voices, and LightX2V TBDub renders lip sync. Update the two repositories, install the environments and download the model bundle before starting the service. [L40S deployment skill](.agents/skills/deploy-lightdubber-l40s/SKILL.md)
+
+Choose one layout for GPUs 0–7 and run its command from the LightDubber root. Stop the running layout before switching.
+
+| Layout | Concurrent videos | GPU allocation | Launch command |
+| --- | ---: | --- | --- |
+| Eight single-GPU workers | 8 | Each worker runs all local stages on its own GPU. API ports 18320–18327. | `bash scripts/serve_gpus.sh` |
+| One eight-GPU worker | 1 | GPU 0 runs the speech and face models. TBDub uses sequence parallelism across GPUs 0–7. API port 18320. | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
+
+On this PCIe L40S host, eight concurrent two-second videos finished in 36.3 s with eight independent workers and 202.7 s with one SP8 worker. For one 125-frame lip render, latency was 10.11 s on one GPU and 8.45 s with SP8. [Benchmark details](docs/local-precision.md#八张-l40s-上的部署对照)
+
+Once the API is ready, submit a video from a second terminal on the same host. The client selects an idle worker and downloads the dubbed video, source transcript and translation. With the eight-GPU worker, add `--api http://127.0.0.1:18320` to submit directly to its queue. [Concurrent submissions and health checks](.agents/skills/deploy-lightdubber-l40s/SKILL.md) · [L40S performance measurements](docs/local-precision.md)
+
+```bash
+.venv/bin/python scripts/dub_video.py --source input.mp4 \
+  --target-language en --output outputs/example/final.mp4
+```
+
 ## Results and development
 
-One-click jobs store the finished video (`final.mp4`), transcripts (`source.txt`, `translated.txt`), and `report.json` in the job's `output/` directory. The report records translation and TTS time separately. [Job and stage log locations](docs/installation.md#logs)
+The L40S API keeps four files per successful job in `output/` — the uploaded video (`original.<ext>`), the finished video (normally `final.mp4`), the source transcript (`source.txt`) and the translation (`translated.txt`). The job response at `GET /api/jobs/{id}` includes separate translation and TTS timings when the speech stage ran. [Job and stage log locations](docs/installation.md#logs)
 
 <details>
 <summary>Code layout and stage interfaces</summary>

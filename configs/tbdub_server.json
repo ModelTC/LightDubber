@@ -1,7 +1,7 @@
 {
   "infer_steps": 2,
   "sample_shift": 1.0,
-  "size": [512, 512],
+  "request_defaults": {"size": [512, 512]},
   "fps": 25,
   "dim": 3072,
   "ffn_dim": 14336,

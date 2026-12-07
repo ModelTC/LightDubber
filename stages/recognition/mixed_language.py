@@ -55,7 +55,7 @@ def _script_language(script, inherited):
     if script == "latin":
         return inherited if inherited in LATIN_LANGUAGES else "en"
     if script == "han":
-        return inherited if inherited == "ja" else "zh"
+        return inherited if inherited in {"ja", "yue"} else "zh"
     return {"kana": "ja", "hangul": "ko", "cyrillic": "ru"}.get(script, inherited)
 
 

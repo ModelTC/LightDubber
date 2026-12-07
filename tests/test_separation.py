@@ -3,9 +3,14 @@
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
 
 import torch
 
+from stages.separation.model import SAMSession
 from stages.separation.models.sam_audio.processor import SAMAudioProcessor
 
 
@@ -23,6 +28,31 @@ from stages.separation.models.sam_audio import SAMAudio, SAMAudioProcessor
 """
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_stereo_and_dual_mono_windows_keep_their_seeds_and_channels(self):
+        batches = []
+
+        def separate(batch, seeds):
+            batches.append(seeds)
+            target = [audio[0] + seed for audio, seed in zip(batch.audios, seeds, strict=True)]
+            return SimpleNamespace(target=target, residual=[-x for x in target])
+
+        processor = SAMAudioProcessor(4, 48000)
+        with patch("stages.separation.model.load_sam", return_value=(SimpleNamespace(separate=separate), processor)):
+            session = SAMSession(None, None, "cpu")
+        session.batch_size = 2
+        left = np.arange(16, dtype=np.float32)
+        stereo = np.stack([left, left + 1], axis=1)
+        mono = np.stack([left, left], axis=1)
+        requests = [(stereo, 41, None), (mono, 43, [("+", 0, .1)]),
+                    (mono, 45, None), (mono[:5], 47, None), (stereo, 49, [])]
+        outputs = session.separate_many(requests, "speech")
+        self.assertEqual(batches, [[41, 41], [43, 45], [47]])
+        for (audio, seed, _), (target, residual) in zip(requests[:-1], outputs[:-1], strict=True):
+            np.testing.assert_array_equal(target, audio + seed)
+            np.testing.assert_array_equal(residual, -(audio + seed))
+        np.testing.assert_array_equal(outputs[-1][0], np.zeros_like(stereo))
+        np.testing.assert_array_equal(outputs[-1][1], stereo)
 
     def test_anchor_indices_and_padding_keep_audio_timeline(self):
         processor = SAMAudioProcessor(1920, 48000)

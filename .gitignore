@@ -1,5 +1,5 @@
 # Vendored source is tracked; weights, environments and generated data are not.
-/models/
+/models
 /.venv*/
 **/.venv*/
 **/.git/

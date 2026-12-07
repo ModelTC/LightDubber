@@ -101,36 +101,58 @@ class ResidualAuditor:
     def __init__(self, model_path, device):
         from stages.recognition.model import qwen_asr
 
+        self.device = device
         self.model, self.processor = qwen_asr(model_path, device)
 
     def __call__(self, audio, region):
+        return self.audit_batch([(audio, region)])[0]
+
+    def audit_batch(self, requests):
         from scipy.signal import resample_poly
-        from stages.recognition.model import TranscriptLimitError, recognize_qwen3
+        from stages.recognition.model import TranscriptLimitError, asr_batch_size, recognize_batch, window_batches
 
-        power = np.mean(audio.astype(np.float64) ** 2, axis=0)
-        rms = float(np.sqrt(max(power)))
-        if rms < 1e-5:
-            return {"status": "digital_silence", "text": "", "rms": rms,
-                    **dialogue_match(region["text"], "")}
-        # Do not cancel phase-inverted stereo speech by averaging its channels.
-        mono = audio[:, int(np.argmax(power))]
-        try:
-            result = recognize_qwen3(self.model, self.processor, resample_poly(mono, 1, 3),
-                                     region["language"], max_new_tokens=256)
-        except TranscriptLimitError:
-            return {"status": "inconclusive_output_limit", "text": None, "rms": rms,
-                    "confirmed": False, "matched_units": None, "matched_characters": None}
-        text = result["transcription"]
-        return {"status": "recognized", "text": text, "rms": rms, **dialogue_match(region["text"], text)}
+        results = [None] * len(requests)
+        by_language = {}
+        for index, (audio, region) in enumerate(requests):
+            power = np.mean(audio.astype(np.float64) ** 2, axis=0)
+            rms = float(np.sqrt(max(power)))
+            if rms < 1e-5:
+                results[index] = {"status": "digital_silence", "text": "", "rms": rms,
+                                  **dialogue_match(region["text"], "")}
+                continue
+            # Do not cancel phase-inverted stereo speech by averaging its channels.
+            mono = resample_poly(audio[:, int(np.argmax(power))], 1, 3)
+            by_language.setdefault(region["language"], []).append((index, mono, rms))
 
+        for language, rows in by_language.items():
+            def predict(batch):
+                try:
+                    return recognize_batch(self.model, self.processor, [row[1] for row in batch],
+                                           language, max_new_tokens=256)
+                except TranscriptLimitError:
+                    # Preserve results for the other regions when one hypothesis exhausts its budget.
+                    return [predict([row])[0] for row in batch] if len(batch) > 1 else [None]
+
+            for (index, _, rms), parsed in window_batches(rows, asr_batch_size(self.device), predict):
+                if parsed is None:
+                    results[index] = {"status": "inconclusive_output_limit", "text": None, "rms": rms,
+                                      "confirmed": False, "matched_units": None, "matched_characters": None}
+                else:
+                    text = parsed["transcription"]
+                    results[index] = {"status": "recognized", "text": text, "rms": rms,
+                                      **dialogue_match(requests[index][1]["text"], text)}
+        return results
 
 def refine_residual(background, session, auditor, regions, output, description, seed, first_pass, max_passes=2):
     """Recheck candidates before accepting edits; retain samples outside each region."""
     current = background.copy()
-    checks = []
+    requests = []
     for region in regions:
         start, end = round(region["start"] * SAMPLE_RATE), round(region["end"] * SAMPLE_RATE)
-        checks.append({**region, "before": auditor(current[start:end], region), "attempts": []})
+        requests.append((current[start:end], region))
+    audit = (auditor.audit_batch(requests) if hasattr(auditor, "audit_batch")
+             else [auditor(audio, region) for audio, region in requests])
+    checks = [{**region, "before": result, "attempts": []} for region, result in zip(regions, audit, strict=True)]
     rounds = []
     for attempt in range(max_passes):
         pending = [check for check in checks

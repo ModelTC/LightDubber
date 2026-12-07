@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import subprocess
 from pathlib import Path
 
@@ -83,14 +84,24 @@ def index_jobs(plan, manifest):
             box = record["bbox"]
             # PNG 的零点是模型窗口，不是最终贴回窗口。
             path = Path(result["frame_directory"]) / f"{frame - first:06d}.png"
-            indexed[frame].append((job, path, box, record.get("face_bbox", box)))
+            indexed[frame].append((job, path, box, record.get("face_bbox", box), result.get("regions_only", False)))
     return indexed
 
 
 def blend_patches(source, patches):
     """原生结果已经羽化；只在实际改动重叠处按离各自人脸的距离分配增量。"""
     if not patches:
-        return source.copy()
+        return source
+    if len(patches) == 1:
+        pasted, (x1, y1, x2, y2), _, weight = patches[0]
+        pixels = pasted[y1:y2, x1:x2] if pasted.shape == source.shape else pasted
+        frame = source.copy()
+        region = frame[y1:y2, x1:x2]
+        if weight == 1:
+            region[:] = pixels
+        else:
+            cv2.addWeighted(pixels, weight, region, 1 - weight, 0, dst=region)
+        return frame
     frame = source.astype(np.float32)
     height, width = source.shape[:2]
     total = np.zeros(source.shape, np.float32) if len(patches) > 1 else None
@@ -101,7 +112,8 @@ def blend_patches(source, patches):
             continue
         x1, y1, x2, y2 = box
         original = source[y1:y2, x1:x2].astype(np.float32)
-        delta = (pasted[y1:y2, x1:x2].astype(np.float32) - original) * weight
+        pixels = pasted[y1:y2, x1:x2] if pasted.shape == source.shape else pasted
+        delta = (pixels.astype(np.float32) - original) * weight
         changed = np.any(delta != 0, axis=2)
         region = frame[y1:y2, x1:x2]
         region[changed] = (original + delta)[changed]
@@ -152,39 +164,52 @@ def compose(plan, manifest, output, transition):
     written = 0
     overlap_frames = 0
     with output.with_suffix(".log").open("w") as log:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log)
-        try:
-            while True:
-                valid, source = capture.read()
-                if not valid:
-                    break
-                if written == count:
-                    raise ValueError("Working video contains more frames than the plan")
-                patches = []
-                boxes = []
-                for job, path, box, face in indexed[written]:
-                    weight = temporal_weight(job, written, fps, transition)
-                    if weight == 0:
-                        continue
-                    pasted = cv2.imread(str(path))
-                    if pasted is None or pasted.shape != source.shape:
-                        raise ValueError(f"Missing/invalid native output: {path}")
-                    x1, y1, x2, y2 = box
-                    if not 0 <= x1 < x2 <= width or not 0 <= y1 < y2 <= height:
-                        raise ValueError(f"ROI outside frame: {path}")
-                    if face[2] <= face[0] or face[3] <= face[1]:
-                        raise ValueError(f"Empty face box: {path}")
-                    patches.append((pasted, box, face, weight))
-                    boxes.append(box)
-                overlap_frames += any(max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
-                                      for index, a in enumerate(boxes) for b in boxes[index + 1:])
-                frame = blend_patches(source, patches)
-                process.stdin.write(frame.tobytes())
-                written += 1
-        finally:
+        copied = False
+        if audio_only and os.getenv("DUB_KEEP_FINAL_ONLY") == "1":
+            # This stream is already on the working-video timeline. Only the mix changes.
+            copied = subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", plan["source_video"], "-i", plan["target_audio_path"],
+                "-map", "0:v:0", "-map", "1:a:0", "-t", str(count / fps), "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary),
+            ], stderr=log).returncode == 0
+        if copied:
             capture.release()
-            process.stdin.close()
-            returncode = process.wait()
+            written, returncode = count, 0
+        else:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log)
+            try:
+                while True:
+                    valid, source = capture.read()
+                    if not valid:
+                        break
+                    if written == count:
+                        raise ValueError("Working video contains more frames than the plan")
+                    patches = []
+                    boxes = []
+                    for job, path, box, face, regions_only in indexed[written]:
+                        weight = temporal_weight(job, written, fps, transition)
+                        if weight == 0:
+                            continue
+                        pasted = cv2.imread(str(path))
+                        x1, y1, x2, y2 = box
+                        expected_shape = (y2 - y1, x2 - x1, 3) if regions_only else source.shape
+                        if pasted is None or pasted.shape != expected_shape:
+                            raise ValueError(f"Missing/invalid native output: {path}")
+                        if not 0 <= x1 < x2 <= width or not 0 <= y1 < y2 <= height:
+                            raise ValueError(f"ROI outside frame: {path}")
+                        if face[2] <= face[0] or face[3] <= face[1]:
+                            raise ValueError(f"Empty face box: {path}")
+                        patches.append((pasted, box, face, weight))
+                        boxes.append(box)
+                    overlap_frames += any(max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
+                                          for index, a in enumerate(boxes) for b in boxes[index + 1:])
+                    frame = blend_patches(source, patches)
+                    process.stdin.write(memoryview(frame))
+                    written += 1
+            finally:
+                capture.release()
+                process.stdin.close()
+                returncode = process.wait()
     if returncode or written != count:
         raise RuntimeError(f"Video encoding failed: returncode={returncode}, frames={written}/{count}")
     result = {"video": str(output), "source_video": plan["source_video"], "audio": plan["target_audio_path"],

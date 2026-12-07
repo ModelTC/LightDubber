@@ -16,7 +16,10 @@ Install the main pipeline and local Qwen3-TTS (default).
   --tts api               Skip the local TTS environment; use a speech API.
   --translation lightllm  Also install the local LightLLM translation server.
 
-Requires uv. Environments default to .venv, .venv-tts and .venv-lightllm.
+Requires uv, ffmpeg, ffprobe and (for local TTS) sox on PATH.
+Set SGL_KERNEL_WHEEL to a PyTorch/CUDA-compatible FP8 kernel wheel to install it
+in the main and local TTS environments. The L40S deployment used sgl-kernel 0.3.20.
+Environments default to .venv, .venv-tts and .venv-lightllm.
 This script does not change config.local.json or download model weights.
 HELP
 }
@@ -58,6 +61,9 @@ uv pip install --python "$DUB_ENV/bin/python" -r "$ROOT/requirements-unified.txt
 uv pip install --python "$DUB_ENV/bin/python" --no-deps \
   scenedetect==0.7.2
 "$DUB_ENV/bin/python" "$ROOT/scripts/link_ffmpeg.py"
+if [[ -n ${SGL_KERNEL_WHEEL:-} ]]; then
+  uv pip install --python "$DUB_ENV/bin/python" --no-deps "$SGL_KERNEL_WHEEL"
+fi
 
 if [[ "$TTS" == local ]]; then
   if [[ ! -x "$TTS_ENV/bin/python" ]]; then
@@ -67,6 +73,9 @@ if [[ "$TTS" == local ]]; then
     --index-url https://download.pytorch.org/whl/cu128 \
     torch==2.8.0+cu128 torchaudio==2.8.0+cu128
   uv pip install --python "$TTS_ENV/bin/python" -r "$ROOT/requirements-tts.txt"
+  if [[ -n ${SGL_KERNEL_WHEEL:-} ]]; then
+    uv pip install --python "$TTS_ENV/bin/python" --no-deps "$SGL_KERNEL_WHEEL"
+  fi
 fi
 
 if [[ "$TRANSLATION" == lightllm ]]; then

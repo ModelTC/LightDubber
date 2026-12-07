@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+from stages.checkpoints import FP8_MANIFEST, is_packed, sam_weights
 from stages.postprocess.utils import SAMPLE_RATE
 
 
@@ -65,20 +66,22 @@ def implementation_signature():
 
 
 def model_signature(model_dir, text_encoder_dir):
-    for name in ("config.json", "checkpoint.pt"):
-        if not (model_dir / name).is_file():
-            raise FileNotFoundError(model_dir / name)
-    if not (text_encoder_dir / "config.json").is_file():
-        raise FileNotFoundError(text_encoder_dir / "config.json")
-    files = [model_dir / "config.json", model_dir / "checkpoint.pt"]
-    files += [path for path in sorted(text_encoder_dir.rglob("*"))
-              if path.is_file() and ".cache" not in path.parts
-              and path.suffix in (".json", ".safetensors", ".bin", ".model")]
-    if not any(path.suffix in (".safetensors", ".bin") for path in files[2:]):
+    model_dir, text_encoder_dir = Path(model_dir), Path(text_encoder_dir)
+    files = [model_dir / "config.json", sam_weights(model_dir), text_encoder_dir / "config.json"]
+    packed = is_packed(model_dir)
+    if packed:
+        files.append(model_dir / FP8_MANIFEST)
+    for path in files:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    encoder_files = [path for path in sorted(text_encoder_dir.rglob("*"))
+                     if path.is_file() and ".cache" not in path.parts
+                     and path.suffix in (".json", ".safetensors", ".bin", ".model")]
+    if not packed and not any(path.suffix in (".safetensors", ".bin") for path in encoder_files):
         raise FileNotFoundError(f"Missing local T5 weights: {text_encoder_dir}")
     if not any((text_encoder_dir / name).is_file() for name in ("tokenizer.json", "spiece.model")):
         raise FileNotFoundError(f"Missing local T5 tokenizer: {text_encoder_dir}")
-    return [file_signature(path) for path in files]
+    return [file_signature(path) for path in dict.fromkeys(files + encoder_files)]
 
 
 def windows(samples, chunk_samples, overlap_samples):

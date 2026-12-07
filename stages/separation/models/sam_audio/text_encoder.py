@@ -9,12 +9,20 @@ from .config import T5EncoderConfig
 
 
 class T5TextEncoder(torch.nn.Module):
-    def __init__(self, cfg: T5EncoderConfig):
+    def __init__(self, cfg: T5EncoderConfig, *, load_weights=True):
         super().__init__()
-        self.model = transformers.T5EncoderModel.from_pretrained(cfg.name)
+        self.model = (transformers.T5EncoderModel.from_pretrained(cfg.name) if load_weights else
+                      transformers.T5EncoderModel(transformers.T5Config.from_pretrained(cfg.name)))
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(cfg.name)
         self.pad_mode = cfg.pad_mode
         self.max_length = cfg.max_length
+
+    def enable_fp8_feedforward(self):
+        # HF T5 casts hidden states to wo.weight.dtype. An FP8 weight needs
+        # the row scales and dynamic activation quantizer inside FP8Linear.
+        for block in self.model.encoder.block:
+            mlp = block.layer[-1].DenseReluDense
+            block.layer[-1].DenseReluDense = torch.nn.Sequential(mlp.wi, mlp.act, mlp.dropout, mlp.wo)
 
     def forward(self, texts: list[str]) -> Tuple[torch.Tensor, torch.Tensor]:
         device = next(self.model.parameters()).device
@@ -31,7 +39,7 @@ class T5TextEncoder(torch.nn.Module):
         res = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            output_hidden_states=True,
+            output_hidden_states=False,
         )["last_hidden_state"]
 
         return res, attention_mask.bool()

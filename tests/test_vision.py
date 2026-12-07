@@ -46,6 +46,9 @@ class FaceDetector:
         self.frame_dir = frame_dir
         self.index = start
 
+    def detect_batch(self, images, conf_th, scales):
+        return [self.detect_faces(image, conf_th, scales) for image in images]
+
     def detect_faces(self, image, conf_th, scales):
         path = self.frame_dir / f"{self.index:07d}.jpg"
         if not path.is_file() or cv2.imread(str(path)) is None:
@@ -87,7 +90,7 @@ class FramePipelineTests(unittest.TestCase):
         with patch.object(cv2, "VideoCapture", side_effect=lambda _: VideoCapture(self.frames)):
             with patch.object(run, "load_s3fd", return_value=detector):
                 return run.detect_faces("video.mp4", directory, "cpu", 1., .5, 1,
-                                        detections=rows, checkpoint=checkpoint, weights="weights")
+                                        detections=rows, checkpoint=checkpoint, weights="weights", batch_size=3)
 
     def test_write_failure_checkpoints_only_completed_frames_and_resume_matches(self):
         expected = self.detect(self.root / "reference")

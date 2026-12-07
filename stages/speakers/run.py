@@ -15,7 +15,9 @@ from scenedetect import ContentDetector, detect
 from scipy.io import wavfile
 from scipy.optimize import linear_sum_assignment
 
-from stages.speakers.active_speaker import ASD_POLICY, CONTEXT_FRAMES, MAX_WINDOW_FRAMES, score_track
+from runtime.models import is_enabled
+from stages.speakers.active_speaker import ASD_POLICY, CONTEXT_FRAMES, MAX_WINDOW_FRAMES, score_tracks
+from stages.speakers.models.s3fd.model import use_fp16
 from stages.speakers.model import load_grounding_detector, load_loconet, load_s3fd
 from stages.speakers.utils import AnalysisFrames, box_iou, file_signature, save_detections, track_signature, write_json
 
@@ -30,11 +32,13 @@ def _scene_list(video_path, total_frames, threshold, min_scene_len):
 
 
 def detect_faces(video_path, frame_dir, device, scale, confidence, minimum_size,
-                 detections=None, checkpoint=None, *, weights, batch_size=4):
+                 detections=None, checkpoint=None, *, weights, batch_size=None):
+    if batch_size is None:
+        batch_size = 2 if use_fp16(device) else 4
     detector = load_s3fd(weights, device)
     detections = list(detections or [])
     try:
-        with AnalysisFrames(video_path, frame_dir, start=len(detections)) as frames:
+        with AnalysisFrames(video_path, frame_dir, start=len(detections), batch_size=batch_size) as frames:
             while batch := list(islice(frames, batch_size)):
                 predictions = detector.detect_batch([image for _, image in batch], conf_th=confidence, scales=[scale])
                 for (index, image), boxes in zip(batch, predictions):
@@ -54,7 +58,7 @@ def detect_faces(video_path, frame_dir, device, scale, confidence, minimum_size,
         if checkpoint:
             checkpoint(detections)
         del detector
-        if device.startswith("cuda"):
+        if device.startswith("cuda") and not is_enabled():
             torch.cuda.empty_cache()
     return detections
 
@@ -140,7 +144,7 @@ def grounded_faces(frame_dir, shots, detections, model_path, device, minimum_siz
             LOG.info("Open-vocabulary detection: %s", shot["id"])
     finally:
         del model, processor
-        if device.startswith("cuda"):
+        if device.startswith("cuda") and not is_enabled():
             torch.cuda.empty_cache()
     return result, [shot["id"] for shot in sparse]
 
@@ -171,7 +175,7 @@ def analyze_video(video_path, output_json, work_dir, *, audio_path, detector_wei
     frame_dir = work_dir / "frames"
     cache_path = work_dir / "detections.json"
     settings = {"video": file_signature(video_path), "weights": file_signature(detector_weights),
-                "scale": detection_scale, "confidence": confidence, "min_face_size": min_face_size}
+                "s3fd_fp16": use_fp16(device), "scale": detection_scale, "confidence": confidence, "min_face_size": min_face_size}
     cache = json.loads(cache_path.read_text()) if cache_path.is_file() else None
     detections = cache["detections"] if cache is not None and cache["settings"] == settings else []
     if len(detections) > frame_count or any(not (frame_dir / f"{index:07d}.jpg").is_file()
@@ -219,33 +223,37 @@ def analyze_video(video_path, output_json, work_dir, *, audio_path, detector_wei
     asd = json.loads(asd_path.read_text()) if asd_path.is_file() else None
     scored = asd["tracks"] if asd is not None and asd["settings"] == asd_settings else {}
     contexts = [track for track in tracks if len(track["frames"]) >= min_track_frames]
+    def checkpoint_asd(track):
+        scored[track["id"]] = {"signature": track_signature(track), "status": track["asd_status"],
+                               "scores": track["asd_scores"], "probability": track.get("asd_probability"),
+                               "windows": track.get("asd_windows")}
+        write_json(asd_path, {"settings": asd_settings, "tracks": scored})
+
+    pending = []
     model = head = None
     try:
         for track in tracks:
-            signature = track_signature(track)
             cached = scored.get(track["id"])
-            if cached is not None and cached["signature"] == signature:
+            if cached is not None and cached["signature"] == track_signature(track):
                 if len(cached["scores"]) != len(track["frames"]):
                     raise ValueError(f"Incomplete ASD checkpoint: {track['id']}")
                 track.update(asd_status=cached["status"], asd_scores=cached["scores"])
                 if cached["status"] == "scored":
                     track.update(asd_probability=cached["probability"], asd_windows=cached["windows"])
-                continue
-            if len(track["frames"]) < min_track_frames:
-                # 缺失评分是未知，不是静音。
+            elif len(track["frames"]) < min_track_frames:
                 track.update(asd_status="insufficient_real_detections", asd_scores=[None] * len(track["frames"]))
+                checkpoint_asd(track)
             else:
-                if model is None:
-                    model, head = load_loconet(asd_weights, device)
-                score_track(track, contexts, model, head, waveform, frame_dir, device)
+                pending.append(track)
+        if pending:
+            model, head = load_loconet(asd_weights, device)
+            for track in score_tracks(pending, contexts, model, head, waveform, frame_dir, device):
                 LOG.info("ASD %s: %d detections, %d gap frames, median score %.2f", track["id"], len(track["frames"]),
                          track["end_frame"] - track["start_frame"] - len(track["frames"]), float(np.median(track["asd_scores"])))
-            scored[track["id"]] = {"signature": signature, "status": track["asd_status"], "scores": track["asd_scores"],
-                                  "probability": track.get("asd_probability"), "windows": track.get("asd_windows")}
-            write_json(asd_path, {"settings": asd_settings, "tracks": scored})
+                checkpoint_asd(track)
     finally:
         del model, head
-        if device.startswith("cuda"):
+        if device.startswith("cuda") and not is_enabled():
             torch.cuda.empty_cache()
     write_json(output_json, result)
     LOG.info("Wrote %s: %d shots, %d tracks", output_json, len(shots), len(tracks))

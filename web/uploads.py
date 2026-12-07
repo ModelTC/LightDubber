@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
-from runtime.languages import LANGUAGES, LANGUAGE_LABELS
+from runtime.languages import DUBBING_LANGUAGES, LANGUAGE_LABELS, SOURCE_LANGUAGES
 from web.store import COOKIE
 
 STATIC = Path(__file__).parent / "static"
@@ -69,7 +69,13 @@ def create_upload_app(store, profile, status, lifespan):
                 db.execute("INSERT INTO sessions VALUES (?,?)", (owner, csrf))
             else:
                 csrf = row["csrf"]
-        response = JSONResponse({"csrf_token": csrf, "languages": [{"code": c, "label": LANGUAGE_LABELS[c]} for c in LANGUAGES], "duration_modes": ["fixed"],
+        def options(languages):
+            return [{"code": code, "label": LANGUAGE_LABELS[code]} for code in languages]
+
+        dubbing = options(DUBBING_LANGUAGES)
+        response = JSONResponse({"csrf_token": csrf, "languages": dubbing, "source_languages": options(SOURCE_LANGUAGES),
+                                 "target_languages": {"dubbing": dubbing},
+                                 "duration_modes": ["fixed"],
                                  "profiles": [profile], "default_profile": profile["id"],
                                  "service": status(),
                                  "limits": {"max_upload_bytes": settings.max_upload_bytes, "chunk_bytes": settings.chunk_bytes,

@@ -7,7 +7,7 @@ cd -- "$ROOT"
 MODEL_DIR=${MODEL_DIR:-$ROOT/models}
 PYTHON_BIN=${DUB_PYTHON:-$ROOT/.venv/bin/python}
 PYTHON_BIN=$(command -v "$PYTHON_BIN")
-export PATH="$(dirname -- "$PYTHON_BIN"):$PATH"
+export PATH="$(dirname -- "$PYTHON_BIN"):$(dirname -- "$(readlink -f -- "$PYTHON_BIN")"):$PATH"
 MODE=${1:-all}
 
 download_file() {
@@ -36,17 +36,24 @@ core() {
     https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task \
     "$MODEL_DIR/tbdub/face_landmarker.task"
 
-  mkdir -p "$MODEL_DIR/talknet"
   loconet
+  vision
+}
+
+vision() {
+  mkdir -p "$MODEL_DIR/talknet"
   if [[ ! -f "$MODEL_DIR/talknet/sfd_face.pth" ]]; then
     gdown 1KafnHz7ccT-3IyddBsL5yi2xGtxAKypt \
-      -O "$MODEL_DIR/talknet/sfd_face.pth"
+      -O "$MODEL_DIR/talknet/sfd_face.pth.part"
+    mv "$MODEL_DIR/talknet/sfd_face.pth.part" "$MODEL_DIR/talknet/sfd_face.pth"
   fi
   mkdir -p "$MODEL_DIR/insightface/buffalo_l"
-  download_file https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip \
-    "$MODEL_DIR/insightface/buffalo_l.zip"
-  unzip -n -j "$MODEL_DIR/insightface/buffalo_l.zip" det_10g.onnx w600k_r50.onnx \
-    -d "$MODEL_DIR/insightface/buffalo_l"
+  if [[ ! -f "$MODEL_DIR/insightface/buffalo_l/det_10g.onnx" || ! -f "$MODEL_DIR/insightface/buffalo_l/w600k_r50.onnx" ]]; then
+    download_file https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip \
+      "$MODEL_DIR/insightface/buffalo_l.zip"
+    unzip -n -j "$MODEL_DIR/insightface/buffalo_l.zip" det_10g.onnx w600k_r50.onnx \
+      -d "$MODEL_DIR/insightface/buffalo_l"
+  fi
 
 }
 
@@ -90,6 +97,11 @@ case "$MODE" in
   loconet) loconet ;;
   sam-audio) sam_audio ;;
   qwen35-translation) qwen35_translation ;;
+  worker)
+    hf download lightx2v/LightDubber --local-dir "${DUB_FP8_DIR:-$MODEL_DIR/fp8-hub}"
+    vision
+    ;;
+  vision) loconet; vision ;;
   all) core; speech; sam_audio; qwen35_translation ;;
-  *) echo "用法：bash scripts/download_models.sh [core|speech|recognition|loconet|sam-audio|qwen35-translation|all]" >&2; exit 2 ;;
+  *) echo "用法：bash scripts/download_models.sh [worker|vision|core|speech|recognition|loconet|sam-audio|qwen35-translation|all]" >&2; exit 2 ;;
 esac

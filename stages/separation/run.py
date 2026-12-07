@@ -39,40 +39,52 @@ def separate_windows(source, session, output, description, chunk_seconds, overla
     chunks = output / "chunks"
     chunks.mkdir(exist_ok=True)
     records = []
-    for index, (start, end) in enumerate(windows(len(source), chunk, overlap)):
+
+    def chunk_request(index, start, end):
         paths = [chunks / f"{index:05d}_{name}.wav" for name in ("target", "residual")]
         anchors = chunk_anchors(speech_intervals, start, end)
-        anchor_hash = json_hash(anchors)
-        cache_request = {"recipe": 4, "start_sample": start, "end_sample": end,
-                         "source_sha256": hashlib.sha256(source[start:end].tobytes()).hexdigest(),
-                         "description": description, "seed": seed + index * 2,
-                         "anchors": anchors, "anchor_sha256": anchor_hash}
+        request = {"recipe": 5, "start_sample": start, "end_sample": end,
+                   "source_sha256": hashlib.sha256(source[start:end].tobytes()).hexdigest(),
+                   "description": description, "seed": seed + index * 2,
+                   "anchors": anchors, "anchor_sha256": json_hash(anchors)}
         marker = chunks / f"{index:05d}_request.json"
         reused = (all(path.is_file() for path in paths) and marker.is_file()
-                  and json.loads(marker.read_text()) == cache_request)
-        if reused:
-            tracks = [read_stereo(path) for path in paths]
-        elif anchors == []:
-            # No accepted dialogue in this chunk: do not guess from "speech" alone.
-            tracks = [np.zeros_like(source[start:end]), source[start:end].copy()]
+                  and json.loads(marker.read_text()) == request)
+        return index, start, end, paths, marker, request, reused
+
+    spans = list(windows(len(source), chunk, overlap))
+    for first in range(0, len(spans), 2):
+        group = [chunk_request(i, *spans[i]) for i in range(first, min(first + 2, len(spans)))]
+        missing = [(source[start:end], req["seed"], req["anchors"])
+                   for _, start, end, _, _, req, reused in group if not reused and req["anchors"] != []]
+        if missing and hasattr(session, "separate_many"):
+            computed = iter(session.separate_many(missing, description))
         else:
-            kwargs = {} if anchors is None else {"anchors": anchors}
-            tracks = session.separate(source[start:end], description, seed + index * 2, **kwargs)
-        if any(track.shape != source[start:end].shape or not np.isfinite(track).all() for track in tracks):
-            raise ValueError("SAM chunk changed the source sample grid")
-        weights = window_weights(start, end, len(source), overlap)
-        for values, track, path in zip(accumulated, tracks, paths, strict=True):
+            computed = (session.separate(audio, description, seed, **({"anchors": a} if a is not None else {}))
+                        for audio, seed, a in missing)
+        for index, start, end, paths, marker, request, reused in group:
+            anchors = request["anchors"]
+            if reused:
+                tracks = [read_stereo(path) for path in paths]
+            elif anchors == []:
+                tracks = [np.zeros_like(source[start:end]), source[start:end]]
+            else:
+                tracks = next(computed)
+            if any(track.shape != source[start:end].shape or not np.isfinite(track).all() for track in tracks):
+                raise ValueError("SAM chunk changed the source sample grid")
+            weights = window_weights(start, end, len(source), overlap)
+            for values, track, path in zip(accumulated, tracks, paths, strict=True):
+                if not reused:
+                    write_audio(path, track, "FLOAT")
+                values[start:end] += track * weights[:, None]
             if not reused:
-                write_audio(path, track, "FLOAT")
-            values[start:end] += track * weights[:, None]
-        if not reused:
-            write_json(marker, cache_request)
-        normalization[start:end] += weights
-        records.append({"index": index, "start_sample": start, "end_sample": end,
-                        "seed": seed + index * 2, "cache_reused": reused,
-                        "anchors": anchors, "anchor_sha256": anchor_hash,
-                        "separation_skipped": anchors == []})
-        print(f"SAM-Audio {index + 1}: {start / SAMPLE_RATE:.2f}–{end / SAMPLE_RATE:.2f}s", flush=True)
+                write_json(marker, request)
+            normalization[start:end] += weights
+            records.append({"index": index, "start_sample": start, "end_sample": end,
+                            "seed": request["seed"], "cache_reused": reused,
+                            "anchors": anchors, "anchor_sha256": request["anchor_sha256"],
+                            "separation_skipped": anchors == []})
+            print(f"SAM-Audio {index + 1}: {start / SAMPLE_RATE:.2f}–{end / SAMPLE_RATE:.2f}s", flush=True)
     target, residual = [(track / normalization[:, None]).astype(np.float32) for track in accumulated]
     return target, residual, records
 

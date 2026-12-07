@@ -58,7 +58,7 @@ class TBDubModel:
                 task_id = task["task_id"]
 
         write_crop_video(frames, source)
-        payload = {"task": "v2v", "seed": 42, "task_id": task_id, "video_path": str(source),
+        payload = {"seed": 42, "task_id": task_id, "video_path": str(source),
                    "audio_path": str(audio_path), "num_frames": len(frames), "size": [512, 512],
                    "save_result_path": str(generated)}
         with pool.acquire(stop_event=self.stop_event) as url, closing(LipSync(url)) as client:

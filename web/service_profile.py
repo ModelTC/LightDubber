@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from stages.speech.model import validate_qwen_assets
+from stages.checkpoints import FP8_WEIGHTS, is_packed, sam_weights
 
 PROFILE_ID = "modern"
 PROFILE_LABEL = "视频翻译"
@@ -24,26 +24,35 @@ def service_profile(config):
     for key, label in (("asr_model", "Qwen3-ASR"), ("alignment_model", "Qwen3 对齐器"),
                        ("diar_model", "Nemotron 3")):
         path = Path(config[key])
-        has_weights = any(any(path.glob(pattern)) for pattern in ("*.safetensors", "*.bin", "*.pth"))
+        if is_packed(path):
+            has_weights = (path / FP8_WEIGHTS).is_file()
+        else:
+            has_weights = any(file.is_file() for pattern in ("*.safetensors", "*.bin", "*.pth") for file in path.glob(pattern))
         if not (path / "config.json").is_file() or not has_weights:
             missing.append(label)
     sam = Path(config["sam_audio_model"])
-    if not all((sam / name).is_file() for name in ("config.json", "checkpoint.pt")):
+    if not (sam / "config.json").is_file() or not sam_weights(sam).is_file():
         missing.append("SAM-Audio")
     text_encoder = Path(config["sam_audio_text_encoder"])
-    if (not (text_encoder / "config.json").is_file() or
-            not any((text_encoder / name).is_file() for name in ("model.safetensors", "pytorch_model.bin")) or
+    has_t5_weights = is_packed(sam) or any((text_encoder / name).is_file() for name in ("model.safetensors", "pytorch_model.bin"))
+    if (not (text_encoder / "config.json").is_file() or not has_t5_weights or
             not any((text_encoder / name).is_file() for name in ("tokenizer.json", "spiece.model"))):
         missing.append("SAM 文本编码器")
     if config["tts_backend"] == "qwen3tts":
+        from stages.speech.model import validate_qwen_assets
         try:
             validate_qwen_assets(Path(config["tts_model"]))
         except FileNotFoundError:
             missing.append("Qwen3-TTS 1.7B Base")
-    return {"id": PROFILE_ID, "label": PROFILE_LABEL, "models": model_list(config), "available": not missing,
+    models = model_list(config)
+    return {"id": PROFILE_ID, "label": PROFILE_LABEL, "models": models,
+            "available": not missing,
             "reason": "尚未就绪：" + "、".join(missing) if missing else ""}
 
 
-def job_models(state, active_profile):
+def job_models(state, active_profile, output_mode="dubbing"):
     config = state.get("request", {}).get("config")
-    return model_list(config) if config else active_profile["models"]
+    models = model_list(config) if config else active_profile["models"]
+    if output_mode == "subtitles":  # Historical jobs ran only the recognition and translation stages.
+        return [model for model in models if model["stage"] in ("原文识别", "词时间", "说话人", "翻译")]
+    return models

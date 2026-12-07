@@ -25,7 +25,7 @@ function jobStatusName(job) {
 
 function renderProfile() {
   const profile = state.profile;
-  $("profileModels").replaceChildren(...(profile?.models || []).map((model) => {
+  $("profileModels").replaceChildren(...profile.models.map((model) => {
     const item = document.createElement("span");
     const stage = document.createElement("small");
     stage.textContent = model.stage;
@@ -405,11 +405,11 @@ function renderResult(job) {
   const completeness = job.audio_completeness;
   const preserved = completeness?.preserved_target_language || 0;
   const stats = job.translation_skipped ? [] : completeness ? [[completeness.recognized_dialogue, "句已识别对白"], [completeness.replaced_dialogue, "句已替换对白"]] : [[job.stats.translated, "句已翻译"]];
-  if (preserved) stats.push([preserved, "句目标语言保留原声"]);
-  if (!job.translation_skipped) {
+  if (preserved) stats.push([preserved, "句已是目标语言"]);
+  if (!job.translation_skipped && (!job.output_mode || job.output_mode === "dubbing")) {
     stats.push([job.stats.lip_edited, "句口型已编辑"]);
     if (job.stats.partial_lip_edited) stats.push([job.stats.partial_lip_edited, "句口型部分编辑"]);
-    stats.push([job.stats.audio_only, "句仅替换音频"], [completeness ? completeness.unreplaced_ids.length : job.stats.preserved_original, completeness ? "句未替换对白" : "句保留原声"]);
+    stats.push([job.stats.audio_only, "句仅替换音频"], [completeness ? completeness.unreplaced_ids.length : job.stats.preserved_original, "句未替换对白"]);
   }
   $("resultStats").replaceChildren(...stats.map(([count, label]) => {
     const span = document.createElement("span");
@@ -420,11 +420,11 @@ function renderResult(job) {
   }));
   $("resultDisclaimer").textContent = job.translation_skipped
     ? `自动识别的主要语言已经是目标语言，本次未翻译或修改视频，已返回原片。${job.other_detected_languages?.length ? "识别到其他语言片段，也未进行逐句翻译。" : ""}`
-    : completeness ? `${completeness.recognized_dialogue === 0 ? "未检测到可译对白，不代表原片没有对白。" : completeness.unreplaced_ids.length ? "仍有已识别对白未替换，可在报告中查看。" : preserved ? "需要翻译的对白已替换，已是目标语言的对白保留原声。" : "已替换全部已识别可译对白。"}音乐、环境声和动物叫声等非对白不翻译。识别仍可能漏检，不能保证绝对无遗漏；请完整预览结果。` : "自动处理结果可能存在漏译、口型或音色偏差。建议下载前完整预览；保留原声的片段可在处理报告中查看。";
+    : completeness ? `${completeness.recognized_dialogue === 0 ? "未检测到可译对白，不代表原片没有对白。" : completeness.unreplaced_ids.length ? "仍有已识别对白未替换，可在报告中查看。" : preserved ? "需要翻译的对白已替换。" : "已替换全部已识别可译对白。"}音乐、环境声和动物叫声等非对白不翻译。识别仍可能漏检，不能保证绝对无遗漏；请完整预览结果。` : "请预览配音成片，检查对白翻译、音色和口型。";
   const review = job.translation_review;
   if (review?.status === "reviewed") {
-    $("resultDisclaimer").textContent += ` 整片译文审校已完成，修正 ${review.changed_ids.length} 句。`;
-    if (review.source_issues.length) $("resultDisclaimer").textContent += ` ${review.source_issues.length} 处原文识别存疑，详见处理报告。`;
+    $("resultDisclaimer").textContent += ` 整片译文审校已完成，修正 ${(review.changed_ids?.length ?? 0)} 句。`;
+    if ((review.source_issues?.length ?? 0)) $("resultDisclaimer").textContent += ` ${(review.source_issues?.length ?? 0)} 处原文识别存疑，详见处理报告。`;
   }
   if (job.stats.audio_only || job.stats.partial_lip_edited) $("resultDisclaimer").textContent = "部分或全部对白只替换了音频，未完成对应画面的口型编辑；详见统计和处理报告。 " + $("resultDisclaimer").textContent;
   if (!job.translation_skipped && job.content_verification === "disabled") $("resultDisclaimer").textContent += " 未做 ASR 内容核验和成片语言核验；配音放入时间窗与音轨替换成功不代表台词内容已经验证。背景可能残留原语言对白。";
@@ -469,15 +469,11 @@ async function bootstrap() {
     state.csrf = data.csrf_token;
     state.limits = data.limits;
     state.profile = data.profiles.find(profile => profile.id === data.default_profile);
-    Object.assign(languageNames, Object.fromEntries(data.languages.map(({ code, label }) => [code, label])));
-    const target = $("targetLanguage").value || "en";
-    $("targetLanguage").replaceChildren(...data.languages.map(({ code, label }) => {
-      const option = document.createElement("option");
-      option.value = code;
-      option.textContent = label;
-      return option;
-    }));
-    $("targetLanguage").value = data.languages.some(({ code }) => code === target) ? target : "en";
+    Object.assign(languageNames, Object.fromEntries(data.source_languages.map(({code, label}) => [code, label])));
+    const target = $("targetLanguage");
+    const selected = target.value || "en";
+    target.replaceChildren(...data.languages.map(({code, label}) => new Option(label, code)));
+    target.value = data.languages.some(({code}) => code === selected) ? selected : "en";
     renderProfile();
     state.ready = true;
     const durationLimit = data.limits.max_duration_seconds > 0 ? `${data.limits.max_duration_seconds} 秒` : "不限制时长";

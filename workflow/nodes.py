@@ -1,7 +1,7 @@
 """Stage adapters with stable typed ports for the video-dubbing canvas."""
 
 from runtime.config import tbdub_endpoints
-from runtime.languages import LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
 from workflow.edits import edit_dialogue, edit_faces, edit_translations
 from workflow.engine import read_json, write_json
 from workflow.registry import Node, parameter, port, register
@@ -50,7 +50,7 @@ class Recognition(Node):
     title, category = "识别对白与声音", "识别"
     description = "Qwen3 ASR、时间对齐及 Nemotron 说话人区间。"
     inputs, outputs = (port("media", "MEDIA"),), (port("recognition", "RECOGNITION"),)
-    parameters = (parameter("language", "select", "原语言", "auto", options=["auto", *LANGUAGES]),)
+    parameters = (parameter("language", "select", "原语言", "auto", options=["auto", *SOURCE_LANGUAGES]),)
     config_keys = ("asr_model", "alignment_model", "diar_model")
 
     def execute(self, context, inputs, parameters):
@@ -172,7 +172,7 @@ class Translation(Node):
     title, category = "翻译台词", "翻译与配音"
     description = "结合上下文和可用时长生成译文。"
     inputs, outputs = (port("plan", "PLAN"), port("audio", "AUDIO")), (port("translation", "TRANSLATION"),)
-    parameters = (parameter("target_language", "select", "目标语言", "en", options=list(LANGUAGES)),)
+    parameters = (parameter("target_language", "select", "目标语言", "en", options=list(DUBBING_LANGUAGES)),)
     config_keys = TRANSLATION_CONFIG
 
     def execute(self, context, inputs, parameters):

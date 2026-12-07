@@ -104,14 +104,17 @@ class Services:
     def close(self):
         for child in self.children.values():
             signal_group(child.pid, signal.SIGTERM)
-        deadline = time.monotonic() + 25
+        # torchrun waits up to 30s before killing ranks in their own process groups.
+        # Keep their supervisor alive until it has had time to reap them.
+        deadline = time.monotonic() + 45
         for child in self.children.values():
             while time.monotonic() < deadline:
                 child.poll()
                 if not signal_group(child.pid, 0):
                     break
                 time.sleep(.1)
-            signal_group(child.pid, signal.SIGKILL)
+            else:
+                signal_group(child.pid, signal.SIGKILL)
             child.wait()
 
 

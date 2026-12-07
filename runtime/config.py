@@ -14,7 +14,7 @@ MODEL_PATH_KEYS = ("models_dir", "s3fd_model", "loconet_model", "grounding_model
                    "diar_model", "identity_model", "landmarker_model")
 BACKEND_DEFAULTS = {"translation_backend": "lightllm", "translation_api_key_env": "LIGHTDUBBER_LLM_API_KEY",
                     "tts_backend": "qwen3tts", "tts_url": "", "tts_api_key_env": "LIGHTDUBBER_TTS_API_KEY",
-                    "tts_voice": "alloy"}
+                    "tts_voice": "alloy", "output_mode": "dubbing"}
 
 
 def tbdub_endpoints(config):

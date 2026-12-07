@@ -201,7 +201,7 @@ def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_marg
     records = []
     try:
         for track in tracks:
-            embeddings, weights, samples, rejected = [], [], [], []
+            aligned_faces, weights, samples, rejected = [], [], [], []
             indices = candidate_indices(track, max_candidates)
             for start in range(0, len(indices), max_samples):
                 batch = indices[start:start + max_samples]
@@ -211,12 +211,12 @@ def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_marg
                     # Adjacent crops are correlated; require a little temporal diversity.
                     if any(abs(frame_index - sample["frame"]) < 3 for sample in samples):
                         continue
-                    embedding, quality = encoder.embed(crops[index])
+                    aligned, quality = encoder.align(crops[index])
                     evidence = {"frame": frame_index, "bbox": track["bboxes"][index], **quality}
-                    if embedding is None:
+                    if aligned is None:
                         rejected.append(evidence)
                         continue
-                    embeddings.append(embedding)
+                    aligned_faces.append(aligned)
                     weights.append(quality["weight"])
                     samples.append(evidence)
                     if len(samples) >= max_samples:
@@ -224,7 +224,7 @@ def build_identities(video, vision, model_dir, *, threshold=0.50, ambiguity_marg
                 del crops
                 if len(samples) >= max_samples:
                     break
-            embedding, quality = aggregate_embeddings(embeddings, weights)
+            embedding, quality = aggregate_embeddings(encoder.recognize(aligned_faces), weights)
             records.append({**track, "embedding": None if embedding is None else embedding.tolist(),
                             "quality": quality, "samples": samples, "rejected_samples": rejected,
                             "representative_frame": max(samples, key=lambda sample: sample["weight"])["frame"] if samples else None})

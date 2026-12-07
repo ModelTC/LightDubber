@@ -50,6 +50,7 @@ rich
 torch-stoi
 flatten-dict
 markdown2
+pycountry==24.6.1
 tensorboard
 ffmpy
 ipython

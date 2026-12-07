@@ -20,13 +20,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from runtime.config import ROOT, load_config
-from runtime.languages import LANGUAGES as SUPPORTED_LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
 from runtime.scheduler import socket_name
 from web.service_profile import PROFILE_LABEL, job_models, service_profile
 from web.store import Settings, Store
 from web.uploads import STATIC, VIDEO_EXTENSIONS, create_upload_app, require_upload_space
 
-LANGUAGE_PATTERN = "^(" + "|".join(SUPPORTED_LANGUAGES) + ")$"
+LANGUAGE_PATTERN = "^(" + "|".join(DUBBING_LANGUAGES) + ")$"
 ARTIFACTS = {"final.mp4", "comparison.mp4", "source.txt", "translated.txt", "report.json"}
 STAGES = {
     "prepare": "准备视频", "vision": "定位人物和说话画面", "identity": "关联人物身份",
@@ -44,8 +44,9 @@ STATS = ("translated", "preserved_original", "lip_edited", "partial_lip_edited",
 class JobInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     upload_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    source_language: str = Field(default="auto", pattern="^(auto|" + "|".join(SUPPORTED_LANGUAGES) + ")$")
+    source_language: str = Field(default="auto", pattern="^(auto|" + "|".join(SOURCE_LANGUAGES) + ")$")
     target_language: str = Field(pattern=LANGUAGE_PATTERN)
+    output_mode: str = Field(default="dubbing", pattern=r"^dubbing$")
     profile: str = Field(default="modern", pattern=r"^modern$")
     duration_mode: str = Field(default="fixed", pattern=r"^fixed$")
 
@@ -72,7 +73,7 @@ def public_video_result(report, state):
         result["other_detected_languages"] = report.get("other_detected_languages", [])
     if report.get("content_verification") == "disabled":
         result["content_verification"] = "disabled"
-    if report.get("video_mode") in {"lip_edited", "partially_lip_edited", "audio_only", "preserve_original"}:
+    if report.get("video_mode") in {"lip_edited", "partially_lip_edited", "audio_only", "preserve_original", "subtitles"}:
         result["video_mode"] = report["video_mode"]
     return result
 
@@ -82,6 +83,40 @@ def result_video_name(row, state):
         return "final.mp4"
     suffix = Path(row["filename"]).suffix.lower()
     return "final" + (suffix if suffix in VIDEO_EXTENSIONS else ".bin")
+
+
+def completed_details(row, state, report, output):
+    details = {"result_video_file": result_video_name(row, state),
+               "stats": {key: report.get(key, 0) for key in STATS},
+               "stage_seconds": state.get("stage_seconds", {}), **public_video_result(report, state)}
+    if row["source_language"] == "auto":
+        detected = report.get("source_language") or state.get("detected_source_language")
+        if detected in SOURCE_LANGUAGES:
+            details["detected_source_language"] = detected
+        languages = report.get("source_languages") or state.get("detected_source_languages", ())
+        if languages:
+            details["detected_source_languages"] = [code for code in languages if code in SOURCE_LANGUAGES]
+    if state.get("result_mode") == "passthrough_original" or report.get("video_mode") == "subtitles":
+        details["output_duration"] = row["duration"]
+    else:
+        timing = read_json(output / ("adaptive_duration.json" if row["duration_mode"] == "adaptive_video" else "compose.json"))
+        if isinstance(timing.get("duration"), (int, float)):
+            details["output_duration"] = timing["duration"]
+    completeness = public_completeness(report)
+    if completeness is not None:
+        details["audio_completeness"] = completeness
+    if timings := report.get("speech_timings"):
+        details["speech_timings"] = {key: timings[key] for key in (
+            "translation_seconds", "translation_wall_seconds", "translation_requests",
+            "tts_seconds", "tts_batches", "tts_requested_utterances", "tts_cache_hits",
+            "qwen_microbatches", "qwen_microbatch_rows"
+        ) if key in timings}
+    if "translation_review" in report:
+        review = report["translation_review"]
+        if row["delivery"] is not None and isinstance(review, dict):
+            review = {k: review[k] for k in ("status", "policy") if k in review}
+        details["translation_review"] = review
+    return details
 
 
 def probe_video(path, settings):
@@ -114,7 +149,7 @@ class Worker:
         self.process_lock = threading.Lock()
         self.processes = {}
         self.active_jobs = {}
-        self.slots = tuple(range(2 * len(self.settings.gpus)))
+        self.slots = tuple(range(self.settings.jobs_per_gpu * len(self.settings.gpus)))
         self.ready = {slot: False for slot in self.slots}
         self.model_process = None
         self.model_socket = socket_name(self.settings.data_dir)
@@ -141,6 +176,7 @@ class Worker:
             placeholders = ",".join("?" for _ in self.settings.gpus)
             db.execute(f"UPDATE jobs SET assigned_gpu=NULL WHERE status='queued' AND assigned_gpu IS NOT NULL "
                        f"AND assigned_gpu NOT IN ({placeholders})", self.settings.gpus)
+        self.store.recover_cleanup()
         thread = threading.Thread(target=self.start_models, name="model-scheduler", daemon=True)
         self.threads.append(thread)
         thread.start()
@@ -214,12 +250,19 @@ class Worker:
         process.wait(timeout=5)
 
     def cancel(self, job_id, owner):
-        self.store.job(job_id, owner)
+        row = self.store.job(job_id, owner)
         with self.process_lock:
-            with self.store.connection(write=True) as db:
-                db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND status IN ('queued','running')", (time.time(), job_id))
             process = next((self.processes[slot] for slot, active in self.active_jobs.items() if active == job_id), None)
-        if process is not None:
+            with self.store.connection(write=True) as db:
+                changed = db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND status IN ('queued','running')", (time.time(), job_id)).rowcount
+                if not changed:
+                    return
+                if row["delivery"] is not None and process is not None:
+                    (self.store.output(job_id).parent / ".cancel").touch()
+        if row["delivery"] is not None:
+            if process is None:
+                self.store.release_files(job_id)
+        elif process is not None:
             self.terminate(process)
         self.wakeup.set()
 
@@ -257,28 +300,35 @@ class Worker:
         job_id = row["id"]
         if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_bytes:
             raise RuntimeError("Insufficient disk space to start a queued job")
-        self.store.output(job_id).parent.mkdir(exist_ok=True, mode=0o700)
         request = {"type": "run", "id": job_id, "source": str(self.store.upload_path(row["upload_id"])),
-                   "source_filename": row["filename"],
+                   "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
                    "output": str(self.store.output(job_id)), "source_language": row["source_language"],
-                   "target_language": row["target_language"], "resume": True, "gpu": row["assigned_gpu"]}
+                   "target_language": row["target_language"], "output_mode": row["output_mode"], "resume": True, "gpu": row["assigned_gpu"]}
         with self.process_lock:
             if self.stop.is_set() or self.store.job(job_id)["status"] == "canceled":
                 return
+            self.store.output(job_id).parent.mkdir(exist_ok=True, mode=0o700)
             self.active_jobs[slot] = job_id
             process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
         result = self.receive(process)
         if result["type"] != "done" or result["id"] != job_id:
             raise RuntimeError("Video worker replied to another job")
-        with self.process_lock:
-            self.active_jobs.pop(slot, None)
         if self.stop.is_set():
             return  # Leave interrupted work resumable for the next startup.
         output = self.store.output(job_id)
-        video = output / result_video_name(row, read_json(output / "run.json"))
-        success = (result["ok"] and video.is_file() and video.stat().st_size > 0
-                   and read_json(output / "report.json").get("status") == "complete")
+        state, report = read_json(output / "run.json"), read_json(output / "report.json")
+        video = output / result_video_name(row, state)
+        success = result["ok"] and video.is_file() and video.stat().st_size > 0 and report.get("status") == "complete"
+        delivery = row["delivery"]
+        if delivery is not None and success:
+            success = all(path.is_file() and not path.is_symlink()
+                          for path in (video, output / "source.txt", output / "translated.txt"))
+            if success:
+                summary = completed_details(row, state, report, output)
+                summary["original_video_file"] = self.store.original_name(row["filename"])
+                summary["models"] = job_models(state, {"models": []}, row["output_mode"])
+                delivery = json.dumps(summary, ensure_ascii=False)
         if not result["ok"]:
             logging.error("Dubbing job %s failed: %s", job_id, result.get("error", ""))
         error = ""
@@ -288,10 +338,14 @@ class Worker:
                 count = len(incomplete.get("missing_dialogue", []))
                 error = f"{count} 句译音在语速上限内放不进原时间线。请检查台词或尝试其他目标语种。"
             else:
-                error = "处理失败，请稍后重试或联系管理员查看任务日志"
-        with self.store.connection(write=True) as db:
-            db.execute("UPDATE jobs SET status=?, error=?, updated_at=? WHERE id=? AND status='running'",
-                       ("succeeded" if success else "failed", error, time.time(), job_id))
+                error = f"处理失败（{STAGES.get(state.get('stage'), '任务初始化或交付')}），请联系管理员查看服务日志"
+        with self.process_lock:
+            with self.store.connection(write=True) as db:
+                db.execute("UPDATE jobs SET status=?, error=?, delivery=?, updated_at=? WHERE id=? AND status='running'",
+                           ("succeeded" if success else "failed", error, delivery, time.time(), job_id))
+            self.active_jobs.pop(slot, None)
+        if delivery is not None:
+            self.store.release_files(job_id)
 
     def run(self, slot):
         log_path = self.settings.data_dir / f"worker_slot{slot}.log"
@@ -331,7 +385,7 @@ class Worker:
                     if row is not None:
                         with self.store.connection(write=True) as db:
                             db.execute("UPDATE jobs SET status='failed', error=?, updated_at=? WHERE id=? AND status='running'",
-                                       ("任务执行异常，请联系管理员查看任务日志", time.time(), row["id"]))
+                                       ("任务执行异常，请联系管理员查看服务日志", time.time(), row["id"]))
             finally:
                 with self.process_lock:
                     self.ready[slot] = False
@@ -341,6 +395,11 @@ class Worker:
                     self.terminate(process)
                     process.stdin.close()
                     process.stdout.close()
+                if row is not None and row["delivery"] is not None:
+                    try:
+                        self.store.release_files(row["id"])
+                    except OSError:
+                        logging.exception("Cannot reclaim files for job %s", row["id"])
             if not warmed:
                 break
             self.stop.wait(1)
@@ -378,45 +437,33 @@ def create_app(settings=None, start_worker=True):
         completed = set(state.get("completed", []))
         stage_order = state.get("stage_order", PROGRESS_STAGES)
         progress = round(100 * len(completed.intersection(stage_order)) / len(stage_order))
-        files, stats, report = {"source": f"/api/jobs/{row['id']}/source"}, {}, {}
-        if row["status"] == "succeeded":
-            progress = 100
-            files.update({name: f"/api/jobs/{row['id']}/files/{name}" for name in sorted(ARTIFACTS) if (output / name).is_file()})
-            report = read_json(output / "report.json")
-            stats = {key: report.get(key, 0) for key in STATS}
-            result_name = result_video_name(row, state)
-            if (output / result_name).is_file():
-                files[result_name] = f"/api/jobs/{row['id']}/files/{result_name}"
+        compact = row["delivery"] is not None
+        files = {} if compact else {"source": f"/api/jobs/{row['id']}/source"}
         with store.connection() as db:
             queue_position = db.execute("SELECT count(*) FROM jobs WHERE status='queued' AND created_at<=?", (row["created_at"],)).fetchone()[0] if row["status"] == "queued" else 0
-        models = job_models(state, profile)
-        public = {key: row[key] for key in ("id", "status", "filename", "source_language", "target_language", "profile", "duration_mode", "duration", "created_at", "updated_at", "error")} | {
+        public = {key: row[key] for key in ("id", "status", "filename", "source_language", "target_language", "output_mode", "profile", "duration_mode", "duration", "created_at", "updated_at", "error")} | {
             "stage": stage, "stage_label": STAGES.get(stage, "等待处理"), "progress": progress,
-            "queue_position": queue_position, "stats": stats, "files": files,
-            "profile_label": PROFILE_LABEL, "models": models,
+            "queue_position": queue_position, "stats": {}, "files": files,
+            "profile_label": PROFILE_LABEL, "models": job_models(state, profile, row["output_mode"]),
         }
-        if row["status"] == "succeeded":
-            public["result_video_file"] = result_video_name(row, state)
-        if row["source_language"] == "auto":
-            detected = report.get("source_language") or state.get("detected_source_language")
-            if detected in SUPPORTED_LANGUAGES:
-                public["detected_source_language"] = detected
-            languages = report.get("source_languages") or state.get("detected_source_languages", ())
-            if languages:
-                public["detected_source_languages"] = [code for code in languages if code in SUPPORTED_LANGUAGES]
-        if row["status"] == "succeeded":
-            if state.get("result_mode") == "passthrough_original":
-                public["output_duration"] = row["duration"]
-            else:
-                timing = read_json(output / ("adaptive_duration.json" if row["duration_mode"] == "adaptive_video" else "compose.json"))
-                if isinstance(timing.get("duration"), (int, float)):
-                    public["output_duration"] = timing["duration"]
-        public.update(public_video_result(report, state))
-        completeness = public_completeness(report)
-        if completeness is not None:
-            public["audio_completeness"] = completeness
-        if "translation_review" in report:
-            public["translation_review"] = report["translation_review"]
+        if compact and row["status"] == "succeeded" and row["upload_status"] != "released":
+            public.update(status="running", stage="report", stage_label="正在清理临时文件", progress=99)
+        elif row["status"] == "succeeded":
+            details = (json.loads(row["delivery"]) if compact else
+                       completed_details(row, state, read_json(output / "report.json"), output))
+            public.update(details, stage="report", stage_label=STAGES["report"], progress=100)
+            result_name = details["result_video_file"]
+            allowed = {"source.txt", "translated.txt", result_name} if compact else ARTIFACTS | {result_name}
+            if compact:
+                original = output / store.original_name(row["filename"])
+                if original.is_file() and not original.is_symlink():
+                    files["source"] = f"/api/jobs/{row['id']}/source"
+            files.update({name: f"/api/jobs/{row['id']}/files/{name}" for name in sorted(allowed) if (output / name).is_file()})
+        elif row["source_language"] == "auto":
+            if state.get("detected_source_language") in SOURCE_LANGUAGES:
+                public["detected_source_language"] = state["detected_source_language"]
+            if state.get("detected_source_languages"):
+                public["detected_source_languages"] = [c for c in state["detected_source_languages"] if c in SOURCE_LANGUAGES]
         return public
 
     @app.get("/healthz")
@@ -446,8 +493,8 @@ def create_app(settings=None, start_worker=True):
             if row["status"] != "uploading":
                 raise HTTPException(409, "该上传已提交")
             store.capacity(db, owner)
-            db.execute("INSERT INTO jobs (id,owner,upload_id,source_language,target_language,profile,duration_mode,duration,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                       (job_id, owner, body.upload_id, body.source_language, body.target_language, body.profile, body.duration_mode, duration, now, now))
+            db.execute("INSERT INTO jobs (id,owner,upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (job_id, owner, body.upload_id, body.source_language, body.target_language, body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None))
             db.execute("UPDATE uploads SET status='submitted' WHERE id=?", (body.upload_id,))
         worker.wakeup.set()
         return public_job(store.job(job_id, owner))
@@ -456,7 +503,7 @@ def create_app(settings=None, start_worker=True):
     def list_jobs(request: Request):
         owner = store.session(request)
         with store.connection() as db:
-            rows = db.execute("SELECT j.*,u.filename FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.owner=? ORDER BY created_at DESC LIMIT 50", (owner,)).fetchall()
+            rows = db.execute("SELECT j.*,u.filename,u.status AS upload_status FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.owner=? ORDER BY created_at DESC LIMIT 50", (owner,)).fetchall()
         return {"jobs": [public_job(row) for row in rows], "service": worker.status()}
 
     @app.get("/api/jobs/{job_id}")
@@ -474,15 +521,25 @@ def create_app(settings=None, start_worker=True):
         row = store.job(job_id, store.session(request))
         output = store.output(job_id)
         state = read_json(output / "run.json")
-        result_name = result_video_name(row, state)
-        if row["status"] != "succeeded" or filename not in ARTIFACTS | {result_name}:
+        if row["status"] != "succeeded" or row["delivery"] is not None and row["upload_status"] != "released":
+            raise HTTPException(404, "文件不存在")
+        if row["delivery"] is None:
+            result_name = result_video_name(row, state)
+            allowed = ARTIFACTS | {result_name}
+            passthrough = state.get("result_mode") == "passthrough_original"
+        else:
+            details = json.loads(row["delivery"])
+            result_name = details["result_video_file"]
+            passthrough = details.get("translation_skipped") == "auto_detected_same_as_target"
+            allowed = {result_name, "source.txt", "translated.txt"}
+        if filename not in allowed:
             raise HTTPException(404, "文件不存在")
         path = output / filename
         if not path.is_file() or path.is_symlink():
             raise HTTPException(404, "文件不存在")
         if filename == "report.json":
             report = read_json(path)
-            models = job_models(state, profile)
+            models = job_models(state, profile, row["output_mode"])
             public = {key: report[key] for key in ("status", "automatic", "human_review_required", "source_language", "source_languages",
                                                    "target_language", "translation_review", "time_compression_policy", "max_tempo", "delivery_policy", *STATS) if key in report}
             if timing := report.get("timing_fit"):
@@ -495,8 +552,9 @@ def create_app(settings=None, start_worker=True):
             completeness = public_completeness(report)
             if completeness is not None:
                 public["audio_completeness"] = completeness
-            public.update(profile=row["profile"], duration_mode=row["duration_mode"], profile_label=PROFILE_LABEL,
+            public.update(profile=row["profile"], output_mode=row["output_mode"], duration_mode=row["duration_mode"], profile_label=PROFILE_LABEL,
                           models=models)
+            public["stage_seconds"] = state.get("stage_seconds", {})
             public["video"] = f"/api/jobs/{job_id}/files/{result_name}"
             public["utterances"] = [{key: row[key] for key in ("id", "source_text", "target_text", "audio", "video",
                                                                "source_language", "source_interval", "speaker_id",
@@ -513,15 +571,22 @@ def create_app(settings=None, start_worker=True):
         media_type = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
                       ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".m4v": "video/mp4"}.get(path.suffix, "text/plain; charset=utf-8")
         video = filename == result_name or filename == "comparison.mp4"
-        download_name = row["filename"] if filename == result_name and state.get("result_mode") == "passthrough_original" else filename
+        download_name = row["filename"] if filename == result_name and passthrough else filename
         return FileResponse(path, media_type=media_type, filename=download_name,
                             content_disposition_type="inline" if video else "attachment")
 
     @app.get("/api/jobs/{job_id}/source")
     def get_source(job_id: str, request: Request):
         row = store.job(job_id, store.session(request))
+        path = store.upload_path(row["upload_id"])
+        if row["delivery"] is not None:
+            if row["status"] != "succeeded" or row["upload_status"] != "released":
+                raise HTTPException(404, "文件不存在")
+            path = store.output(job_id) / store.original_name(row["filename"])
+        if not path.is_file() or path.is_symlink():
+            raise HTTPException(404, "文件不存在")
         media_type = {".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}.get(Path(row["filename"]).suffix.lower(), "video/mp4")
-        return FileResponse(store.upload_path(row["upload_id"]), media_type=media_type,
+        return FileResponse(path, media_type=media_type,
                             filename=row["filename"], content_disposition_type="inline")
 
     @app.get("/")

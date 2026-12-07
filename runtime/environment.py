@@ -6,7 +6,12 @@ from pathlib import Path
 def native_library_paths(python):
     # Keep the virtualenv entrypoint rather than resolving its Python symlink.
     environment = Path(python).absolute().parent.parent
-    paths = [*sorted(environment.glob("lib/python*/site-packages/nvidia/*/lib")), environment / "lib/ffmpeg"]
+    paths = sorted(environment.glob("lib/python*/site-packages/nvidia/*/lib"))
+    config = environment / "pyvenv.cfg"
+    if config.is_file() and "include-system-site-packages = true" in config.read_text().lower():
+        base = Path(python).resolve().parent.parent
+        paths.extend(sorted(base.glob("lib/python*/site-packages/nvidia/*/lib")))
+    paths.append(environment / "lib/ffmpeg")
     return [str(path) for path in paths if path.is_dir()]
 
 

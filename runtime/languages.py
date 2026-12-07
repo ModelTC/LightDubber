@@ -1,6 +1,6 @@
-"""Languages supported across Qwen3-ASR, Qwen3-ForcedAligner and Qwen3-TTS."""
+"""Languages supported by source alignment and local dubbing."""
 
-LANGUAGES = {
+DUBBING_LANGUAGES = {
     "zh": "Chinese",
     "en": "English",
     "ja": "Japanese",
@@ -13,6 +13,9 @@ LANGUAGES = {
     "it": "Italian",
 }
 
+SOURCE_LANGUAGES = {**DUBBING_LANGUAGES, "yue": "Cantonese"}
+LANGUAGES = SOURCE_LANGUAGES
+
 LANGUAGE_LABELS = {
     "zh": "中文",
     "en": "英语",
@@ -24,4 +27,5 @@ LANGUAGE_LABELS = {
     "pt": "葡萄牙语",
     "es": "西班牙语",
     "it": "意大利语",
+    "yue": "粤语",
 }
