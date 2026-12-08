@@ -1,10 +1,11 @@
 """Prompts for translating a speaker turn within its source time window."""
 
 import json
+import math
 
-from runtime.languages import LANGUAGES
+from runtime.languages import language_name
 from stages.speech.model import dialogue_context
-from stages.speech.timing import CJK, available_seconds, natural_duration_bounds, unit_budget
+from stages.speech.timing import CJK, available_seconds, natural_duration_bounds, text_units, unit_budget
 
 
 CLAUSE_PAUSE_MARKER = "<pause>"
@@ -74,11 +75,11 @@ def flat_translation_format(count):
 
 
 def anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback=""):
-    target = LANGUAGES[target_language]
+    target = language_name(target_language)
     return (
         f"Context (for reference only):\n{context}\n\n"
         f"The original line lasts {record['end'] - record['start']:.2f} seconds. The following segments "
-        f"belong to a single speaker, separated at existing pauses. Translate them from {LANGUAGES[source_language]} "
+        f"belong to a single speaker, separated at existing pauses. Translate them from {language_name(source_language)} "
         f"into {target}, in the same order. {SOURCE_SCOPE} Preserve questions, "
         "address the right listener, and convey who did what. Keep an outcome stated in the current source even when it "
         "must be brief. Resolve slang and indirect forms of address to their actual role or meaning. "
@@ -131,7 +132,7 @@ def _natural_timing(record, target_language):
 
 
 def translation_system_prompt(target_language, record=None):
-    language = LANGUAGES[target_language]
+    language = language_name(target_language)
     clauses = anchored_source_clauses(record) if record else []
     output = (f"Return the spoken dialogue as a JSON array of {language} strings, one per input segment. "
               f"{flat_translation_format(len(clauses))}" if clauses else f"Output only the spoken line in {language}.")
@@ -147,7 +148,7 @@ def translation_system_prompt(target_language, record=None):
 
 
 def translation_output_hint(target_language):
-    language = LANGUAGES[target_language]
+    language = language_name(target_language)
     return (
         f"Output only the translated line in {language}. {SOURCE_SCOPE}\n"
         "Translate the meaning a listener would understand. For a culturally specific reference, use its "
@@ -169,8 +170,8 @@ def timed_translation_prompt(record, conversation, source_language, target_langu
         f"The usable placement window is {timing['available_seconds']:.2f} seconds. "
         f"The pacing estimate is about {timing['approximate_spoken_units']} {_spoken_unit(target_language)}.\n"
         f"{clause_timing_hint(record)}"
-        f"Translate the source line from {LANGUAGES[source_language]} into idiomatic spoken "
-        f"{LANGUAGES[target_language]}. Keep the speaker's intent, tone, facts, numbers, "
+        f"Translate the source line from {language_name(source_language)} into idiomatic spoken "
+        f"{language_name(target_language)}. Keep the speaker's intent, tone, facts, numbers, "
         "negations, questions, and deliberate repetitions. Spell numbers as they are spoken. "
         "Preserve useful detail and natural phrasing. Shorten filler or literal wording only when "
         "the line would run long. Use an idiomatic brief equivalent for a short reaction. "
@@ -182,6 +183,18 @@ def timed_translation_prompt(record, conversation, source_language, target_langu
     )
 
 
+def duration_shortening_budget(record, attempts, target_language):
+    previous = next((item for item in reversed(attempts) if item["takes_seconds"]), None)
+    if previous is None:
+        return None
+    _, upper = natural_duration_bounds(record)
+    measured = min(previous["takes_seconds"])
+    if measured <= upper:
+        return None
+    units = text_units(previous["text"], target_language)
+    return max(1, min(units - 1, math.floor(units * upper / measured)))
+
+
 def retry_translation_prompt(record, conversation, source_language, target_language, attempts):
     """Show the LLM the source timing and measured speech for all tried translations."""
     context = dialogue_context(record, conversation)
@@ -191,9 +204,18 @@ def retry_translation_prompt(record, conversation, source_language, target_langu
         {"text": attempt["text"], "measured_seconds": [round(seconds, 3) for seconds in attempt["takes_seconds"]]}
         for attempt in attempts
     ]
+    budget = duration_shortening_budget(record, attempts, target_language)
+    shortening = ""
+    if budget is not None:
+        shortening = (
+            f"The previous speech is too long. Shorten the spoken translation to at most {budget} "
+            f"{_spoken_unit(target_language)} in total. Prefer concise idiomatic wording. "
+            "Keep all essential facts, names, numbers, negation, and meaningful repetitions. "
+            "Do not omit meaning merely to satisfy the length budget. "
+        )
     if clauses := anchored_source_clauses(record):
         feedback = (
-            f"Measured takes: {json.dumps(measures, ensure_ascii=False)}. Aim for {lower:.2f} "
+            shortening + f"Measured takes: {json.dumps(measures, ensure_ascii=False)}. Aim for {lower:.2f} "
             f"to {upper:.2f} seconds. Rephrase for that duration while keeping the same facts and pauses.\n"
         )
         return anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback)
@@ -207,12 +229,12 @@ def retry_translation_prompt(record, conversation, source_language, target_langu
         "Do not add facts or filler. For very brief reactions, keep the wording idiomatic and brief."
     )
     return (
-        f"Translate this {LANGUAGES[source_language]} line again into spoken {LANGUAGES[target_language]}.\n"
+        f"Translate this {language_name(source_language)} line again into spoken {language_name(target_language)}.\n"
         f"Original duration: {original:.3f} seconds. "
         f"Target natural speech: {lower:.3f} to {upper:.3f} seconds. "
         f"Usable placement window: {available_seconds(record):.3f} seconds.\n"
         f"The last version's measured takes in seconds were {previous}.\n"
-        f"{guidance} {SPOKEN_FLOW} Try different wording from the previous versions.\n"
+        f"{shortening}{guidance} {SPOKEN_FLOW} Try different wording from the previous versions.\n"
         f"{clause_timing_hint(record)}\n"
         f"Dialogue context (do not translate):\n{context}\n\n"
         f"Previous drafts and timing measurements (may contain translation errors):\n{json.dumps(measures, ensure_ascii=False)}\n\n"

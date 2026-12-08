@@ -5,11 +5,11 @@ import re
 from difflib import SequenceMatcher
 from itertools import groupby
 
-from runtime.languages import LANGUAGES
+from runtime.languages import SOURCE_LANGUAGES
 from stages.recognition.mixed_language import _script
 
 SAMPLE_RATE = 16000
-ASR_POLICY = "full_audio_qwen_alignment_v14"
+ASR_POLICY = "full_audio_qwen_alignment_v15"
 WORD_GAP_SECONDS = .7
 WINDOW_SECONDS = 25
 OVERLAP_SECONDS = 2
@@ -20,7 +20,7 @@ TRANSCRIPT_TOKEN = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
 
 
 def detected_language(value):
-    for code, name in LANGUAGES.items():
+    for code, name in SOURCE_LANGUAGES.items():
         if isinstance(value, str) and value.strip().casefold() in (code, name.casefold()):
             return code
     raise ValueError(f"Automatically detected source language {value!r} is not supported by this dubbing route")
@@ -80,7 +80,7 @@ def missing_mixed_prefix(transcript, probe):
 
 def dominant_language(clips):
     """Return the default source language and a count for each recognized window language."""
-    counts = {code: 0 for code in LANGUAGES}
+    counts = {code: 0 for code in SOURCE_LANGUAGES}
     for _, _, transcript, language in clips:
         units = (sum(character.isalnum() for character in transcript) if language in {"zh", "ja", "ko", "yue"}
                  else len(re.findall(r"\w+(?:['’]\w+)*", transcript, flags=re.UNICODE)))
@@ -203,14 +203,31 @@ def alignment_quality(words, transcript):
             "worst_clause": max(clauses, key=lambda row: (row["zero_duration_fraction"], row["characters"])) if clauses else None}
 
 
-def transcription_windows(duration):
+def transcription_windows(duration, turns=()):
+    # Each auto-detected window has one ASR language tag. Keep adjacent
+    # speakers and utterances separated wherever diarization provides a cut.
+    boundaries = []
+    last_end = 0.0
+    previous_speaker = None
+    for turn in sorted(turns, key=lambda item: item["start"]):
+        start, end = turn["start"], min(turn["end"], duration)
+        if end <= start or end <= last_end:
+            continue
+        if previous_speaker is not None and start >= last_end:
+            if turn["speaker_id"] != previous_speaker or start - last_end >= WORD_GAP_SECONDS:
+                boundaries.append((last_end + start) / 2)
+        previous_speaker = turn["speaker_id"]
+        last_end = end
+
     start = 0.0
-    while start < duration:
-        end = min(duration, start + WINDOW_SECONDS)
-        yield {"start": start, "end": end}
-        if end == duration:
-            break
-        start += WINDOW_SECONDS - OVERLAP_SECONDS
+    for stop in [*boundaries, duration]:
+        while start < stop:
+            end = min(stop, start + WINDOW_SECONDS)
+            yield {"start": start, "end": end}
+            if end == stop:
+                break
+            start += WINDOW_SECONDS - OVERLAP_SECONDS
+        start = stop
 
 
 def merge_window_words(previous, incoming, window_start, previous_window_end):

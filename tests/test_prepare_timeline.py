@@ -1,7 +1,13 @@
+import shutil
+import subprocess
+import tempfile
 import unittest
+import wave
+from array import array
+from pathlib import Path
 from unittest.mock import patch
 
-from stages.prepare.run import can_copy_video
+from stages.prepare.run import can_copy_video, run_stage
 
 
 class PrepareTimelineTest(unittest.TestCase):
@@ -15,3 +21,20 @@ class PrepareTimelineTest(unittest.TestCase):
             self.assertFalse(can_copy_video("example.mp4", {**stream, "side_data_list": [{"rotation": 90}]}, 0))
         with patch("stages.prepare.run.subprocess.check_output", return_value=b"0\n512\n1000\n1536\n"):
             self.assertFalse(can_copy_video("example.mp4", stream, 0))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_analysis_preserves_packet_gap_and_stops_at_last_video_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "gap.mkv"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=s=32x32:r=25:d=1.2", "-f", "lavfi", "-i",
+                            "sine=frequency=440:sample_rate=16000:duration=1",
+                            "-af", "asetpts=PTS+gte(T\\,0.5)*0.5/TB", "-c:a", "pcm_s16le",
+                            "-c:v", "libx264", str(source)], check=True)
+            result = run_stage(video=source, work_dir=Path(directory) / "work")
+            with wave.open(result["analysis_audio"]) as audio:
+                self.assertEqual(audio.getnframes(), 19200)
+                pcm = array("h", audio.readframes(audio.getnframes()))
+                self.assertGreater(max(pcm[3200:6400]), 1000)
+                self.assertEqual(max(abs(value) for value in pcm[11200:14400]), 0)
+                self.assertGreater(max(pcm[18000:]), 1000)

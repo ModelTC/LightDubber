@@ -226,6 +226,17 @@ class LightX2VSpeechSynthesizer:
             raise ValueError("LightX2V did not create the requested Fish Audio S2 Pro voice")
         return speaker_id
 
+    def dub(self, grant, reference, reference_text, text, language):
+        with reference.open("rb") as audio:
+            response = request_api(
+                self.session.post, f"{self.url}/internal/dubbing/speech",
+                "Studio task-scoped Fish synthesis", studio_synthesis=True,
+                headers={"X-Studio-Dub-Grant": grant},
+                files={"file": (reference.name, audio.read(), "audio/wav")},
+                data={"text": text, "reference_text": reference_text, "language": language},
+                allow_redirects=False, timeout=(10, 180))
+        return response.content
+
     def __call__(self, text, speaker_id, language):
         body = {"speaker_id": speaker_id, "text": text, "speed": 1.0, "language": language}
         response = request_api(self.session.post, f"{self.url}/api/v1/voice/clone/tts",

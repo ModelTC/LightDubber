@@ -143,3 +143,13 @@ class ReviewDialogue(Node):
 普通任务和画布的“分离对白与背景”节点都会用本地 Qwen3-ASR 检查 SAM 残余背景。只有背景识别文字与源对白匹配时才触发局部再次分离，最多追加两轮；每轮复核改善后才接收。识别窗口内未匹配的对白区间及窗口外音频保持不变，首轮对白仍用于音色克隆，48 kHz 原始时间轴保持不变。
 
 `audio/residual_audit.json`（画布中为节点输出目录）记录原文、背景识别结果、处理区间、每次复核和未解决项；最终 `report.json` 的 `background_audit` 汇总结果。识别达到输出上限属于“无法确认”，不会当作已清理。无文本匹配仅表示没有检出可识别的原对白，不能保证微弱人声完全消失。画布的“继续清理背景”仍是显式手动追加分离，可能影响音乐和笑声。
+
+### 维护 Fish 译制目标语
+
+[目标语配置](../configs/fish_target_languages.json) 仅用于配置了 `tts_backend: lightx2v` 的服务，记录 Fish 语言代码与英文名称。更新时对照 [Fish S2 Pro 模型卡的语言元数据](https://huggingface.co/fishaudio/s2-pro/blob/main/README.md)，在 LightDubber 目录运行下面的命令，将语种同步到 Studio 的模型配置。加上 `--check` 可以只检查差异。
+
+```sh
+python scripts/sync_studio_languages.py ../LightX2V-Deploy/lightx2v_deploy/configs/parameters.json --config /path/to/service-config.json
+```
+
+同步时使用实际服务的配置。默认自建 Qwen3-TTS 以及 OpenAI 兼容配音后端沿用原有 10 种目标语。Studio 入口从模型规格读取选项。这个目录仅用于 Fish 配音的目标语，源语音识别与本地配音分别使用自己的支持范围。

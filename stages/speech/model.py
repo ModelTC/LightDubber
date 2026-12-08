@@ -17,7 +17,7 @@ import soundfile as sf
 
 from runtime.clients import LightX2VSpeechSynthesizer, SpeechSynthesizer
 from runtime.execution import call_function
-from runtime.languages import LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES
 from runtime.models import get
 from runtime.utils import file_signature as signature
 from runtime.utils import read_json, write_json
@@ -173,7 +173,7 @@ def write_api_audio(content, output):
 
 
 class LightX2VSpeechModel:
-    """Clone each reference once per job and reuse its remote speaker ID."""
+    """Use inline references for Studio jobs and cached speaker IDs for standalone jobs."""
 
     def __init__(self, config):
         self.name = config.tts_model
@@ -208,13 +208,22 @@ class LightX2VSpeechModel:
             "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
             "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT", "yue": "zh-HK",
         }
-        target_language = reference_locales[request["language"]]
+        target_language = reference_locales.get(request["language"], request["language"])
+        job = next((parent for parent in cache_dir.resolve().parents if parent.parent.name == "jobs"), None)
+        marker = job / ".studio-speech" if job else None
+        grant = marker.read_text() if marker and marker.is_file() else None
+        if request.get("studio_speech") and not grant:
+            raise RuntimeError("Studio dubbing authorization is unavailable")
         client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
         speaker_ids = {}
         try:
             for row in pending:
                 reference = Path(row["reference"])
                 text = row.get("reference_text", "")
+                if grant:
+                    audio = client.dub(grant, reference, text, row["text"], target_language)
+                    write_api_audio(audio, Path(row["path"]))
+                    continue
                 locale = reference_locales[row.get("reference_language") or request["source_language"]]
                 key = (reference, text, locale)
                 if key not in speaker_ids:
@@ -342,7 +351,7 @@ def qwen_worker(request_path, row_indices=None, batch_size=4):
                                                    row.get("x_vector_only_mode", True), info.st_mtime_ns, info.st_size))
         with qwen_token_limits(model.model.talker, limits):
             audio, rate = model.generate_voice_clone(
-                text=[row["text"] for row in rows], language=LANGUAGES[request["language"]],
+                text=[row["text"] for row in rows], language=DUBBING_LANGUAGES[request["language"]],
                 voice_clone_prompt=prompts, max_new_tokens=max(limits),
             )
         elapsed = time.perf_counter() - started

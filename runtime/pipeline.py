@@ -5,10 +5,11 @@ import os
 import shutil
 from pathlib import Path
 
+from stages.postprocess.subtitles import write_subtitles
 from runtime.config import load_config, tbdub_endpoints
 from runtime.execution import FunctionCall, serializable
 from runtime.job import Job
-from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
+from runtime.languages import target_languages, SOURCE_LANGUAGES
 from runtime.paths import JobPaths
 from runtime.utils import read_json, write_json
 from stages.lipsync import VISUAL_WINDOW_POLICY
@@ -27,10 +28,14 @@ def configure(args, resident):
     mode = getattr(args, "output_mode", None) or config.get("output_mode", "dubbing")
     if mode not in ("dubbing", "lipsync"):
         raise ValueError(f"Unknown output mode {mode!r}")
+    if getattr(args, "sync_lips", True) is False:
+        if mode == "lipsync":
+            raise ValueError("Standalone lipsync requires lip synchronization")
+        config["sync_lips"] = False
     config["output_mode"] = mode
     if (mode == "lipsync") != bool(getattr(args, "target_audio", None)):
         raise ValueError("Supply --target-audio only for --output-mode lipsync")
-    if mode == "dubbing" and config.get("target_language") not in DUBBING_LANGUAGES:
+    if mode == "dubbing" and config.get("target_language") not in target_languages(config["tts_backend"]):
         raise ValueError("Specify a supported target language")
     source = config["source_language"]
     if source not in ("auto", *SOURCE_LANGUAGES):
@@ -84,7 +89,10 @@ class Pipeline:
             self.state["stage_order"].append("source_separation")
         if not self.inputs.dialogue:
             self.state["stage_order"].append("speech")
-        self.state["stage_order"] += ["audio_mix", "target", "rois", "render", "compose"]
+        self.state["stage_order"].append("audio_mix")
+        if self.config.get("sync_lips", True):
+            self.state["stage_order"] += ["target", "rois", "render"]
+        self.state["stage_order"].append("compose")
         self.state["stage_order"].append("report")
         if self.config["output_mode"] == "lipsync":
             self.state["stage_order"] = ["prepare", "vision", "target", "rois", "render", "compose", "report"]
@@ -118,10 +126,11 @@ class Pipeline:
             shutil.copyfile(self.inputs.source, temporary)
         temporary.replace(final)
         transcript = "".join(f"{segment['text']}\n" for segment in audio["segments"])
+        subtitle_track = write_subtitles(self.paths.root / "translated.srt", ((s.get("start"), s.get("end"), s["text"]) for s in audio["segments"]))
         for name in ("source.txt", "translated.txt"):
             (self.paths.root / name).write_text(transcript, encoding="utf-8")
         write_json(self.paths.report, {
-            "status": "complete", "automatic": True, "source_language": language,
+            "status": "complete", "subtitle_track": subtitle_track, "automatic": True, "source_language": language,
             "source_languages": [language], "target_language": language, "video_mode": "preserve_original", "delivery_policy": "original_unchanged",
             "translation_skipped": "auto_detected_same_as_target",
             "other_detected_languages": sorted(other_source_languages(audio_path, audio, language)),
@@ -227,6 +236,7 @@ class Pipeline:
                             "tts_backend", "tts_model", "tts_python", "tts_url", "tts_api_key_env", "tts_voice",
                             "qwen_x_vector_only_mode", "alignment_model")
             self.stage("speech", "speech", "stages.speech.run", dialogue, gpu=c["tts_backend"] == "qwen3tts",
+                       studio_speech=getattr(self.args, "studio_speech", False),
                        plan=source_plan, speech_source=separated["source_speech_path"], output_dir=p.speech,
                        source_language=language, target_language=c["target_language"],
                        **{key: c[key] for key in backend_keys if key in c})
@@ -247,6 +257,14 @@ class Pipeline:
         accepted = set(read_json(p.audio_mix)["metadata"]["accepted_replacement_ids"])
         if required - accepted:
             raise RuntimeError(f"Mix did not replace every dialogue: {sorted(required - accepted)}")
+        if not c.get("sync_lips", True):
+            source = read_json(source_plan)
+            timeline = {key: source[key] for key in ("source_video", "fps", "frames")}
+            timeline.update(target_audio_path=read_json(p.audio_mix)["mixed_audio_path"], jobs=[])
+            write_json(p.native_plan, timeline)
+            p.render_manifest.parent.mkdir(parents=True, exist_ok=True)
+            write_json(p.render_manifest, {**timeline, "status": "complete"})
+            return
         self.stage("target", "audio", "stages.lipsync.plan", p.render_plan,
                    plan=source_plan, dialogue=dialogue, audio_manifest=p.audio_mix, output_dir=p.root,
                    context_seconds=c["context_seconds"], edit_context_seconds=c["edit_context_seconds"])

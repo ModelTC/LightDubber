@@ -5,7 +5,7 @@ import re
 
 import numpy as np
 
-MAX_TEMPO = 1.10
+MAX_TEMPO = 1.20
 NATURAL_DURATION_TOLERANCE = .10
 TIMING_POLICY = "fixed_timeline_v1"
 ATEMPO_GUARD_SECONDS = .04
@@ -30,7 +30,7 @@ def available_seconds(record):
 def natural_duration_bounds(record):
     source = record["end"] - record["start"]
     return (source * (1 - NATURAL_DURATION_TOLERANCE),
-            min(source * (1 + NATURAL_DURATION_TOLERANCE), available_seconds(record) * MAX_TEMPO))
+            min(source * MAX_TEMPO, available_seconds(record) * MAX_TEMPO))
 
 
 def spoken_seconds(record):

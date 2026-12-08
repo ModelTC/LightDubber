@@ -120,6 +120,18 @@ python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
   --source input.mp4 --target-audio voice.wav --output synced.mp4
 ```
 
+### Studio queue client
+
+For translated dialogue, submit a source video and a target language. Pass
+`--no-sync-lips` to preserve the original frames. For lip sync with a supplied
+soundtrack, use `--output-mode lipsync --target-audio <file>`. Supply a video
+and an audio track whose durations differ by at most 0.2 seconds.
+
+An external worker can pass `--api <service-url> --request-id <stable-id>
+--receipt <private-file>` to `scripts/dub_video.py`. Keep the receipt on
+persistent storage. A retry on the same service resumes the existing job.
+The client writes translated subtitles next to the delivered video when available.
+
 ### Use another API provider
 
 For a provider such as DeepSeek or OpenAI, configure the base URL, model ID, and the **name** of the environment variable that holds its key. The speech backend can be `lightx2v` for cloning or `openai_compatible` for a preset voice. Start the web service with your configuration and existing TBDub endpoint. For example, export `LLM_BASE_URL`, `LLM_MODEL_ID`, and your private `LIGHTDUBBER_LLM_API_KEY` for the translation service. Export `LIGHTX2V_API_KEY` for the voice service.
@@ -192,7 +204,7 @@ The queue and uploads for each mode are stored separately under `DUB_RUN_ROOT` i
 Local models, API backends, and Studio share the same correction pipeline:
 
 1. Use separated foreground speech and visible speaking activity to recover syllables omitted by an aligned dialogue boundary. Speaker assignments, adjacent lines, scene cuts, and manual timestamps constrain these corrections.
-2. Translate each turn and measure synthesized speech, with at most three translation versions and three speech takes per version. Keep the original video timeline.
+2. Translate each turn and measure synthesized speech. Accept aligned candidates within the preferred 1.2× speed limit. When speech is too long, prioritize a shorter translation using its measured duration; synthesize a rewrite only if it meets the shortening budget. Reuse measured candidates when text repeats or shortening is ineffective. Keep the original video timeline and the existing fallback, with at most three translation versions and three speech takes per version.
 3. Submit the complete video dialogue to the configured translation LLM in one review: every scene's source text, selected translation, speaker, time window, and measured speech duration. Check omissions, repetition, references, numbers, and consistency without truncating dialogue or applying filename-specific corrections.
 4. Synthesize only changed lines again, with at most three takes. Reuse unchanged speech and perform no further per-line translation rewrites. Retain manual translations, speaker bindings, and the fixed video timeline.
 

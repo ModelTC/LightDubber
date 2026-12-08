@@ -3,7 +3,7 @@
 import argparse
 
 from runtime.config import DEFAULT_CONFIG
-from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
+from runtime.languages import SOURCE_LANGUAGES
 from runtime.pipeline import run
 
 
@@ -22,9 +22,9 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--gpu", type=int, help="覆盖配置中的单卡编号")
     parser.add_argument("--source-language", choices=("auto", *SOURCE_LANGUAGES))
-    parser.add_argument("--target-language", choices=tuple(DUBBING_LANGUAGES),
-                        help="配音目标语种")
+    parser.add_argument("--target-language", metavar="CODE", help="目标语言代码，可选范围由配置中的 tts_backend 决定")
     parser.add_argument("--output-mode", choices=("dubbing", "lipsync"), default="dubbing")
+    parser.add_argument("--no-sync-lips", action="store_false", dest="sync_lips", help="只译制音轨，保留原始画面")
     parser.add_argument("--target-audio", help="对口型模式下使用的完整目标音轨")
     parser.add_argument("--duration-mode", choices=("fixed",), default="fixed",
                         help="保留原视频时间线（默认）")

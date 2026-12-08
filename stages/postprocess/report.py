@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from stages.postprocess.subtitles import write_subtitles
+
 
 def read(path):
     return json.loads(path.read_text())
@@ -25,6 +27,7 @@ def report(run):
     accepted = set(mix["accepted_replacement_ids"])
     preserved = set(mix.get("preserved_target_language_ids", ()))
     rejected = {row["id"]: row["reason"] for row in mix["skipped_replacements"]}
+    cues = []
     for row in dialogue["utterances"]:
         translated = row["id"] in accepted
         already_target = row["id"] in preserved
@@ -48,6 +51,9 @@ def report(run):
                      "video": video,
                      "video_reason": video_reasons.get(row["id"], ""),
                      "reason": "" if translated else rejected.get(row["id"], row.get("reason", "not_accepted"))})
+        if translated or already_target:
+            interval = row if translated else row.get("source_interval") or row
+            cues.append((interval.get("start"), interval.get("end"), rows[-1]["target_text"]))
         if row.get("source_parts"):
             rows[-1]["source_utterance_ids"] = [part["id"] for part in row["source_parts"]]
         for key in ("source_language", "source_interval", "speaker_id", "max_tempo", "preferred_max_tempo",
@@ -55,6 +61,7 @@ def report(run):
                     "timing_fallback", "silence_padding_seconds", "duration_attempts", "selected_version", "selected_take"):
             if key in row:
                 rows[-1][key] = row[key]
+    subtitle_track = write_subtitles(run / "translated.srt", cues)
     delivered = {"translated", "preserved_target_language"}
     (run / "source.txt").write_text("\n".join(f"{row['id']}: {row['source_text']}" for row in rows) + "\n")
     (run / "translated.txt").write_text("\n".join(
@@ -62,7 +69,7 @@ def report(run):
         for row in rows) + "\n")
     source_language = dialogue.get("source_language", settings["source_language"])
     source_languages = sorted({row.get("source_language") or source_language for row in rows if row["human_speech"]})
-    result = {"status": "complete", "automatic": True, "human_review_required": dialogue.get("human_review_required", False),
+    result = {"status": "complete", "subtitle_track": subtitle_track, "automatic": True, "human_review_required": dialogue.get("human_review_required", False),
               "source_language": source_language, "source_languages": source_languages,
               "target_language": settings["target_language"],
               "profile": "modern",

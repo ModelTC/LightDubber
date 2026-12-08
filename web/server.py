@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import math
@@ -20,14 +21,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from runtime.config import ROOT, load_config
-from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
+from runtime.languages import target_languages, SOURCE_LANGUAGES
 from runtime.scheduler import socket_name
 from web.service_profile import PROFILE_LABEL, job_models, service_profile
 from web.store import Settings, Store
 from web.uploads import STATIC, VIDEO_EXTENSIONS, create_upload_app, require_upload_space
 
-LANGUAGE_PATTERN = "^(" + "|".join(DUBBING_LANGUAGES) + ")$"
-ARTIFACTS = {"final.mp4", "comparison.mp4", "source.txt", "translated.txt", "report.json"}
+ARTIFACTS = {"final.mp4", "comparison.mp4", "source.txt", "translated.txt", "translated.srt", "report.json"}
 STAGES = {
     "prepare": "准备视频", "vision": "定位人物和说话画面", "identity": "关联人物身份",
     "fusion": "绑定人物与台词", "source_separation": "分离对白和背景音",
@@ -46,8 +46,11 @@ class JobInput(BaseModel):
     upload_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     source_language: str = Field(default="auto", pattern="^(auto|" + "|".join(SOURCE_LANGUAGES) + ")$")
     audio_upload_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    target_language: str | None = Field(default=None, pattern=LANGUAGE_PATTERN)
+    target_language: str | None = Field(default=None, description="See /api/bootstrap target_languages.dubbing for this service")
     output_mode: str = Field(default="dubbing", pattern=r"^(dubbing|lipsync)$")
+    sync_lips: bool = True
+    studio_speech: bool = False
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
     profile: str = Field(default="modern", pattern=r"^modern$")
     duration_mode: str = Field(default="fixed", pattern=r"^fixed$")
 
@@ -90,6 +93,8 @@ def completed_details(row, state, report, output):
     details = {"result_video_file": result_video_name(row, state),
                "stats": {key: report.get(key, 0) for key in STATS},
                "stage_seconds": state.get("stage_seconds", {}), **public_video_result(report, state)}
+    if "subtitle_track" in report:
+        details["subtitle_track"] = report["subtitle_track"]
     if row["source_language"] == "auto":
         detected = report.get("source_language") or state.get("detected_source_language")
         if detected in SOURCE_LANGUAGES:
@@ -263,6 +268,7 @@ class Worker:
                     return
                 if row["delivery"] is not None and process is not None:
                     (self.store.output(job_id).parent / ".cancel").touch()
+        (self.store.output(job_id).parent / ".studio-speech").unlink(missing_ok=True)
         if row["delivery"] is not None:
             if process is None:
                 self.store.release_files(job_id)
@@ -305,9 +311,9 @@ class Worker:
         if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_bytes:
             raise RuntimeError("Insufficient disk space to start a queued job")
         request = {"type": "run", "id": job_id, "source": str(self.store.upload_path(row["upload_id"])),
-                   "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
+                   "studio_speech": bool(row["studio_speech"]), "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
                    "output": str(self.store.output(job_id)), "source_language": row["source_language"],
-                   "target_language": row["target_language"], "output_mode": row["output_mode"], "resume": True, "gpu": row["assigned_gpu"]}
+                   "target_language": row["target_language"], "output_mode": row["output_mode"], "sync_lips": bool(row["sync_lips"]), "resume": True, "gpu": row["assigned_gpu"]}
         if row["audio_upload_id"]:
             request["target_audio"] = str(self.store.upload_path(row["audio_upload_id"]))
         with self.process_lock:
@@ -351,8 +357,7 @@ class Worker:
                 db.execute("UPDATE jobs SET status=?, error=?, delivery=?, updated_at=? WHERE id=? AND status='running'",
                            ("succeeded" if success else "failed", error, delivery, time.time(), job_id))
             self.active_jobs.pop(slot, None)
-        if delivery is not None:
-            self.store.release_files(job_id)
+        self.store.release_files(job_id)
 
     def run(self, slot):
         log_path = self.settings.data_dir / f"worker_slot{slot}.log"
@@ -402,7 +407,7 @@ class Worker:
                     self.terminate(process)
                     process.stdin.close()
                     process.stdout.close()
-                if row is not None and row["delivery"] is not None:
+                if row is not None:
                     try:
                         self.store.release_files(row["id"])
                     except OSError:
@@ -418,7 +423,9 @@ def create_app(settings=None, start_worker=True):
     worker = Worker(store)
     probe_slots = threading.BoundedSemaphore(len(settings.gpus))
 
-    profile = service_profile(load_config(settings.config))
+    config = load_config(settings.config)
+    targets = target_languages(config["tts_backend"])
+    profile = service_profile(config)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -434,7 +441,7 @@ def create_app(settings=None, start_worker=True):
             if start_worker:
                 await asyncio.to_thread(worker.close)
 
-    app = create_upload_app(store, profile, worker.status, lifespan)
+    app = create_upload_app(store, profile, worker.status, lifespan, targets)
     app.state.worker = worker
 
     def public_job(row):
@@ -450,7 +457,7 @@ def create_app(settings=None, start_worker=True):
             queue_position = db.execute("SELECT count(*) FROM jobs WHERE status='queued' AND created_at<=?", (row["created_at"],)).fetchone()[0] if row["status"] == "queued" else 0
         public = {key: row[key] for key in ("id", "status", "filename", "source_language", "target_language", "output_mode", "profile", "duration_mode", "duration", "created_at", "updated_at", "error")} | {
             "stage": stage, "stage_label": STAGES.get(stage, "等待处理"), "progress": progress,
-            "queue_position": queue_position, "stats": {}, "files": files,
+            "sync_lips": bool(row["sync_lips"]), "queue_position": queue_position, "stats": {}, "files": files,
             "profile_label": "视频对口型" if row["output_mode"] == "lipsync" else PROFILE_LABEL,
             "models": job_models(state, profile, row["output_mode"]),
         }
@@ -461,7 +468,7 @@ def create_app(settings=None, start_worker=True):
                        completed_details(row, state, read_json(output / "report.json"), output))
             public.update(details, stage="report", stage_label=STAGES["report"], progress=100)
             result_name = details["result_video_file"]
-            allowed = {"source.txt", "translated.txt", result_name} if compact else ARTIFACTS | {result_name}
+            allowed = {"source.txt", "translated.txt", "translated.srt", result_name} if compact else ARTIFACTS | {result_name}
             if compact:
                 original = output / store.original_name(row["filename"])
                 if original.is_file() and not original.is_symlink():
@@ -486,13 +493,35 @@ def create_app(settings=None, start_worker=True):
         owner = store.session(request, mutate=True)
         lipsync = body.output_mode == "lipsync"
         if lipsync:
+            if not body.sync_lips:
+                raise HTTPException(422, "视频对口型需要启用口型同步")
             if not body.audio_upload_id or body.audio_upload_id == body.upload_id or body.target_language:
                 raise HTTPException(422, "对口型需要单独的目标音频，无需目标语言")
-        elif body.audio_upload_id or not body.target_language or body.source_language == body.target_language:
+        elif body.target_language not in targets:
+            raise HTTPException(422, "当前配音后端不支持该目标语种，请查询 /api/bootstrap")
+        elif body.audio_upload_id or body.source_language == body.target_language:
             raise HTTPException(422, "译制需要不同的目标语种")
+        grant = request.headers.get("X-Studio-Dub-Grant", "")
+        if body.studio_speech and (lipsync or len(grant) != 101 or not body.request_id):
+            raise HTTPException(422, "Invalid Studio dubbing request")
         if not profile["available"]:
             raise HTTPException(503, profile["reason"])
         upload_ids = [body.upload_id, body.audio_upload_id] if lipsync else [body.upload_id]
+
+        job_id = (hashlib.sha256(f"{owner}:{body.request_id}".encode()).hexdigest()[:32]
+                  if body.request_id else secrets.token_hex(16))
+
+        def existing_job(db):
+            if not body.request_id:
+                return None
+            row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+            if row is None:
+                return None
+            expected = body.model_dump(exclude={"request_id"})
+            expected["target_language"] = body.target_language or ""
+            if any(row[key] != value for key, value in expected.items()):
+                raise HTTPException(409, "请求标识已用于不同任务")
+            return public_job(store.job(job_id, owner))
 
         def check_uploads(db):
             for upload_id in upload_ids:
@@ -501,6 +530,8 @@ def create_app(settings=None, start_worker=True):
                     raise HTTPException(409, "上传未完成或已提交")
 
         with store.connection() as db:
+            if previous := existing_job(db):
+                return previous
             check_uploads(db)
         with probe_slots:
             if lipsync:
@@ -511,13 +542,21 @@ def create_app(settings=None, start_worker=True):
             else:
                 duration = probe_video(store.upload_path(body.upload_id), settings)
         require_upload_space(settings)
-        job_id, now = secrets.token_hex(16), time.time()
+        now = time.time()
         with store.connection(write=True) as db:
+            if previous := existing_job(db):
+                return previous
             check_uploads(db)
             store.capacity(db, owner)
-            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery,sync_lips,studio_speech) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (job_id, owner, body.upload_id, body.audio_upload_id, body.source_language, body.target_language or "",
-                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None))
+                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None, int(body.sync_lips), int(body.studio_speech)))
+            if body.studio_speech:
+                directory = store.output(job_id).parent
+                directory.mkdir(mode=0o700, exist_ok=True)
+                marker = directory / ".studio-speech"
+                with open(os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as handle:
+                    handle.write(grant)
             db.executemany("UPDATE uploads SET status='submitted' WHERE id=?", [(value,) for value in upload_ids])
         worker.wakeup.set()
         return public_job(store.job(job_id, owner))
@@ -554,7 +593,7 @@ def create_app(settings=None, start_worker=True):
             details = json.loads(row["delivery"])
             result_name = details["result_video_file"]
             passthrough = details.get("translation_skipped") == "auto_detected_same_as_target"
-            allowed = {result_name, "source.txt", "translated.txt"}
+            allowed = {result_name, "source.txt", "translated.txt", "translated.srt"}
         if filename not in allowed:
             raise HTTPException(404, "文件不存在")
         path = output / filename
