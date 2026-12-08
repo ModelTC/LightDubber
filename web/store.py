@@ -76,6 +76,8 @@ class Store:
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
             if "output_mode" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN output_mode TEXT NOT NULL DEFAULT 'dubbing'")
+            if "audio_upload_id" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN audio_upload_id TEXT")
             if "delivery" not in columns:
                 # NULL retains the existing job's artifacts. Compact jobs start with an empty summary.
                 db.execute("ALTER TABLE jobs ADD COLUMN delivery TEXT")
@@ -143,7 +145,9 @@ class Store:
         succeeded = row["status"] == "succeeded"
         if succeeded:
             delivery = json.loads(row["delivery"])
-            keep = {"source.txt", "translated.txt", delivery["result_video_file"]}
+            keep = {delivery["result_video_file"]}
+            if row["output_mode"] != "lipsync":
+                keep.update(("source.txt", "translated.txt"))
             original = output / self.original_name(row["filename"])
             upload = self.upload_path(row["upload_id"])
             outputs_ready = not (output.parent.is_symlink() or output.is_symlink()) and all(
@@ -170,9 +174,11 @@ class Store:
                     remove_owned_path(path)
         else:
             remove_owned_path(output.parent)
+        if row["audio_upload_id"]:
+            remove_owned_path(self.upload_path(row["audio_upload_id"]).parent)
         remove_owned_path(self.upload_path(row["upload_id"]).parent)
         with self.connection(write=True) as db:
-            db.execute("UPDATE uploads SET status='released' WHERE id=?", (row["upload_id"],))
+            db.execute("UPDATE uploads SET status='released' WHERE id IN (?,?)", (row["upload_id"], row["audio_upload_id"]))
 
     def recover_cleanup(self):
         with self.connection() as db:

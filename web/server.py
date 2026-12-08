@@ -33,7 +33,7 @@ STAGES = {
     "fusion": "绑定人物与台词", "source_separation": "分离对白和背景音",
     "speech": "翻译与配音", "audio_mix": "保留背景并混音",
     "target": "准备口型片段", "rois": "准备人物编辑区域", "render": "生成同步口型",
-    "compose": "拼接视频", "adaptive_duration": "按配音调整画面时长", "report": "整理翻译报告",
+    "compose": "拼接视频", "adaptive_duration": "按配音调整画面时长", "report": "整理结果报告",
     "audio_nemotron3": "识别对白与说话人",
 }
 PROGRESS_STAGES = ["prepare", "vision", "identity", "audio_nemotron3", "fusion", "source_separation",
@@ -45,8 +45,9 @@ class JobInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     upload_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     source_language: str = Field(default="auto", pattern="^(auto|" + "|".join(SOURCE_LANGUAGES) + ")$")
-    target_language: str = Field(pattern=LANGUAGE_PATTERN)
-    output_mode: str = Field(default="dubbing", pattern=r"^dubbing$")
+    audio_upload_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    target_language: str | None = Field(default=None, pattern=LANGUAGE_PATTERN)
+    output_mode: str = Field(default="dubbing", pattern=r"^(dubbing|lipsync)$")
     profile: str = Field(default="modern", pattern=r"^modern$")
     duration_mode: str = Field(default="fixed", pattern=r"^fixed$")
 
@@ -119,22 +120,25 @@ def completed_details(row, state, report, output):
     return details
 
 
-def probe_video(path, settings):
+def probe_video(path, settings, *, require_audio=True, audio_only=False):
     try:
         result = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-                                 "-format_whitelist", "mov,matroska,webm,avi",
+                                 "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg",
                                  "-show_streams", "-show_format", "-of", "json", str(path)],
                                 capture_output=True, timeout=20, check=True)
         media = json.loads(result.stdout)
         streams = media["streams"]
-        video = next(stream for stream in streams if stream["codec_type"] == "video")
-        if not any(stream["codec_type"] == "audio" for stream in streams):
+        if require_audio and not any(stream["codec_type"] == "audio" for stream in streams):
             raise ValueError("missing audio")
-        duration = float(media["format"]["duration"])
-        if not math.isfinite(duration) or duration <= 0 or video["width"] <= 0 or video["height"] <= 0:
+        stream = next(s for s in streams if s["codec_type"] == ("audio" if audio_only else "video"))
+        if not audio_only and min(stream["width"], stream["height"]) <= 0:
+            raise ValueError("invalid dimensions")
+        duration = float(media["format"]["duration"] if require_audio and not audio_only
+                         else stream.get("duration") or media["format"]["duration"])
+        if not math.isfinite(duration) or duration <= 0:
             raise ValueError("invalid media")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration, TypeError):
-        raise HTTPException(422, "无法读取视频，请上传包含画面和音轨的有效视频文件") from None
+        raise HTTPException(422, "无法读取所需的音视频轨道") from None
     if settings.max_duration_seconds > 0 and duration > settings.max_duration_seconds:
         raise HTTPException(422, f"视频最长支持 {settings.max_duration_seconds:g} 秒")
     return duration
@@ -304,6 +308,8 @@ class Worker:
                    "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
                    "output": str(self.store.output(job_id)), "source_language": row["source_language"],
                    "target_language": row["target_language"], "output_mode": row["output_mode"], "resume": True, "gpu": row["assigned_gpu"]}
+        if row["audio_upload_id"]:
+            request["target_audio"] = str(self.store.upload_path(row["audio_upload_id"]))
         with self.process_lock:
             if self.stop.is_set() or self.store.job(job_id)["status"] == "canceled":
                 return
@@ -322,8 +328,9 @@ class Worker:
         success = result["ok"] and video.is_file() and video.stat().st_size > 0 and report.get("status") == "complete"
         delivery = row["delivery"]
         if delivery is not None and success:
+            artifacts = [video] if row["output_mode"] == "lipsync" else [video, output / "source.txt", output / "translated.txt"]
             success = all(path.is_file() and not path.is_symlink()
-                          for path in (video, output / "source.txt", output / "translated.txt"))
+                          for path in artifacts)
             if success:
                 summary = completed_details(row, state, report, output)
                 summary["original_video_file"] = self.store.original_name(row["filename"])
@@ -444,7 +451,8 @@ def create_app(settings=None, start_worker=True):
         public = {key: row[key] for key in ("id", "status", "filename", "source_language", "target_language", "output_mode", "profile", "duration_mode", "duration", "created_at", "updated_at", "error")} | {
             "stage": stage, "stage_label": STAGES.get(stage, "等待处理"), "progress": progress,
             "queue_position": queue_position, "stats": {}, "files": files,
-            "profile_label": PROFILE_LABEL, "models": job_models(state, profile, row["output_mode"]),
+            "profile_label": "视频对口型" if row["output_mode"] == "lipsync" else PROFILE_LABEL,
+            "models": job_models(state, profile, row["output_mode"]),
         }
         if compact and row["status"] == "succeeded" and row["upload_status"] != "released":
             public.update(status="running", stage="report", stage_label="正在清理临时文件", progress=99)
@@ -476,26 +484,41 @@ def create_app(settings=None, start_worker=True):
     @app.post("/api/jobs", status_code=201)
     def submit_job(body: JobInput, request: Request):
         owner = store.session(request, mutate=True)
-        if body.source_language == body.target_language:
-            raise HTTPException(422, "源语言和目标语言应不同")
+        lipsync = body.output_mode == "lipsync"
+        if lipsync:
+            if not body.audio_upload_id or body.audio_upload_id == body.upload_id or body.target_language:
+                raise HTTPException(422, "对口型需要单独的目标音频，无需目标语言")
+        elif body.audio_upload_id or not body.target_language or body.source_language == body.target_language:
+            raise HTTPException(422, "译制需要不同的目标语种")
         if not profile["available"]:
             raise HTTPException(503, profile["reason"])
+        upload_ids = [body.upload_id, body.audio_upload_id] if lipsync else [body.upload_id]
+
+        def check_uploads(db):
+            for upload_id in upload_ids:
+                row = store.upload(db, upload_id, owner)
+                if row["status"] != "uploading" or row["offset"] != row["size"]:
+                    raise HTTPException(409, "上传未完成或已提交")
+
         with store.connection() as db:
-            row = store.upload(db, body.upload_id, owner)
-        if row["status"] != "uploading" or row["offset"] != row["size"]:
-            raise HTTPException(409, "请先完成视频上传")
+            check_uploads(db)
         with probe_slots:
-            duration = probe_video(store.upload_path(body.upload_id), settings)
+            if lipsync:
+                duration = probe_video(store.upload_path(body.upload_id), settings, require_audio=False)
+                audio_duration = probe_video(store.upload_path(body.audio_upload_id), settings, audio_only=True)
+                if abs(duration - audio_duration) > .2:
+                    raise HTTPException(422, "目标音频和视频的时长差应在 0.2 秒以内")
+            else:
+                duration = probe_video(store.upload_path(body.upload_id), settings)
         require_upload_space(settings)
         job_id, now = secrets.token_hex(16), time.time()
         with store.connection(write=True) as db:
-            row = store.upload(db, body.upload_id, owner)
-            if row["status"] != "uploading":
-                raise HTTPException(409, "该上传已提交")
+            check_uploads(db)
             store.capacity(db, owner)
-            db.execute("INSERT INTO jobs (id,owner,upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (job_id, owner, body.upload_id, body.source_language, body.target_language, body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None))
-            db.execute("UPDATE uploads SET status='submitted' WHERE id=?", (body.upload_id,))
+            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (job_id, owner, body.upload_id, body.audio_upload_id, body.source_language, body.target_language or "",
+                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None))
+            db.executemany("UPDATE uploads SET status='submitted' WHERE id=?", [(value,) for value in upload_ids])
         worker.wakeup.set()
         return public_job(store.job(job_id, owner))
 
@@ -552,7 +575,8 @@ def create_app(settings=None, start_worker=True):
             completeness = public_completeness(report)
             if completeness is not None:
                 public["audio_completeness"] = completeness
-            public.update(profile=row["profile"], output_mode=row["output_mode"], duration_mode=row["duration_mode"], profile_label=PROFILE_LABEL,
+            public.update(profile=row["profile"], output_mode=row["output_mode"], duration_mode=row["duration_mode"],
+                          profile_label="视频对口型" if row["output_mode"] == "lipsync" else PROFILE_LABEL,
                           models=models)
             public["stage_seconds"] = state.get("stage_seconds", {})
             public["video"] = f"/api/jobs/{job_id}/files/{result_name}"

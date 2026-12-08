@@ -25,15 +25,17 @@ def configure(args, resident):
         if value is not None:
             config[key] = value
     mode = getattr(args, "output_mode", None) or config.get("output_mode", "dubbing")
-    if mode != "dubbing":
+    if mode not in ("dubbing", "lipsync"):
         raise ValueError(f"Unknown output mode {mode!r}")
     config["output_mode"] = mode
-    if config.get("target_language") not in DUBBING_LANGUAGES:
+    if (mode == "lipsync") != bool(getattr(args, "target_audio", None)):
+        raise ValueError("Supply --target-audio only for --output-mode lipsync")
+    if mode == "dubbing" and config.get("target_language") not in DUBBING_LANGUAGES:
         raise ValueError("Specify a supported target language")
     source = config["source_language"]
     if source not in ("auto", *SOURCE_LANGUAGES):
         raise ValueError(f"Unsupported source language {source!r}")
-    if source == config["target_language"]:
+    if mode == "dubbing" and source == config["target_language"]:
         raise ValueError("Source and target languages must differ")
     config["duration_mode"] = "fixed"
     for key in ("context_seconds", "transition_seconds"):
@@ -84,6 +86,8 @@ class Pipeline:
             self.state["stage_order"].append("speech")
         self.state["stage_order"] += ["audio_mix", "target", "rois", "render", "compose"]
         self.state["stage_order"].append("report")
+        if self.config["output_mode"] == "lipsync":
+            self.state["stage_order"] = ["prepare", "vision", "target", "rois", "render", "compose", "report"]
         self.save_state()
 
     def save_state(self):
@@ -246,6 +250,10 @@ class Pipeline:
         self.stage("target", "audio", "stages.lipsync.plan", p.render_plan,
                    plan=source_plan, dialogue=dialogue, audio_manifest=p.audio_mix, output_dir=p.root,
                    context_seconds=c["context_seconds"], edit_context_seconds=c["edit_context_seconds"])
+        self.render_faces()
+
+    def render_faces(self):
+        c, p = self.config, self.paths
         self.stage("rois", "video", "stages.lipsync.crop", p.native_plan,
                    plan=p.render_plan, landmarker=c["landmarker_model"], output=p.native_plan)
         self.stage("render", "video", "stages.lipsync.run", p.render_manifest,
@@ -257,19 +265,46 @@ class Pipeline:
                    plan=p.native_plan, manifest=p.render_manifest, output=p.final,
                    comparison=p.comparison if c["comparison"] and not getattr(self.args, "keep_final_only", False) else None,
                    transition_seconds=c["transition_seconds"])
+        if c["output_mode"] == "lipsync":
+            jobs = read_json(p.native_plan)["jobs"]
+            write_json(p.report, {"status": "complete", "lip_edited": len(jobs),
+                                  "video_mode": "lip_edited" if jobs else "audio_only"})
+            if "report" not in self.state["completed"]:
+                self.state["completed"].append("report")
+            self.state["stage"] = "report"
+            return
         self.stage("report", "video", "stages.postprocess.report", p.report, run_dir=p.root)
+
+    def lipsync(self):
+        c, p = self.config, self.paths
+        self.stage("prepare", "video", "stages.prepare.run", p.media,
+                   video=self.inputs.source, work_dir=p.work, max_side=c["max_side"], video_only=True)
+        self.stage("vision", "vision", "stages.speakers.run", p.vision, gpu=True,
+                   video=p.working_video, output=p.vision, work_dir=p.vision_work,
+                   s3fd_model=c["s3fd_model"], detection_scale=c.get("detection_scale", 1.),
+                   confidence=c.get("detection_confidence", .5))
+        self.stage("target", "audio", "stages.lipsync.standalone", p.render_plan,
+                   vision=p.vision, audio=Path(self.args.target_audio).resolve(), output=p.render_plan)
+        self.render_faces()
+
+    def dub(self):
+        plan = self.analyze()
+        if plan is None:
+            return False
+        language = self.validate_analysis(plan)
+        source_plan = self.inputs.analysis_plan or self.paths.plan
+        duration = plan["frames"] / plan["fps"]
+        manifest, separated = self.separate(source_plan, duration)
+        dialogue, rows = self.speak(source_plan, separated, language)
+        self.render(source_plan, manifest, dialogue, rows, duration)
+        return True
 
     def run(self):
         try:
-            plan = self.analyze()
-            if plan is None:
+            if self.config["output_mode"] == "lipsync":
+                self.lipsync()
+            elif not self.dub():
                 return
-            language = self.validate_analysis(plan)
-            source_plan = self.inputs.analysis_plan or self.paths.plan
-            duration = plan["frames"] / plan["fps"]
-            manifest, separated = self.separate(source_plan, duration)
-            dialogue, rows = self.speak(source_plan, separated, language)
-            self.render(source_plan, manifest, dialogue, rows, duration)
             self.compose()
         except BaseException as error:
             self.state.update(status="failed", error=str(error))

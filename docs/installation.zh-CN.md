@@ -113,6 +113,13 @@ TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 bash scripts/serve.sh api --check-translation
 ```
 
+独立对口型与译制共用 Worker。上传视频和完整目标音轨，两者时长差须在 0.2 秒以内。单人模式只编辑有语音且恰有一张可见人脸的画面，成片使用目标音轨。
+
+```bash
+python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
+  --source input.mp4 --target-audio voice.wav --output synced.mp4
+```
+
 ### 换用其他 API
 
 使用 DeepSeek、OpenAI 等兼容服务时，在配置里指定 API 基础地址、模型 ID，以及保存密钥的**环境变量名**。配音后端可用 `lightx2v` 做音色克隆，或用 `openai_compatible` 选择预设音色。用自己的配置启动网页时，应先启动配置所指向的 TBDub 口型服务。例如先在服务端环境中设置翻译服务的 `LLM_BASE_URL`、`LLM_MODEL_ID` 和私有密钥 `LIGHTDUBBER_LLM_API_KEY`，再设置配音服务的 `LIGHTX2V_API_KEY`。

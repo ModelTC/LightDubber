@@ -48,6 +48,38 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
+    def test_lipsync_owns_both_uploads_and_delivers_only_media(self):
+        def upload(name):
+            response = self.client.post("/api/uploads", json={"filename": name, "size": 3})
+            ident = response.json()["upload_id"]
+            self.client.put(f"/api/uploads/{ident}", headers={"Upload-Offset": "0"}, content=b"abc").raise_for_status()
+            return ident
+
+        video, audio = upload("silent.mp4"), upload("drive.wav")
+        body = {"output_mode": "lipsync", "upload_id": video, "audio_upload_id": audio}
+        with patch("web.server.probe_video", side_effect=[2., 5.]):
+            self.assertEqual(self.client.post("/api/jobs", json=body).status_code, 422)
+        with TestClient(self.app) as stranger:
+            stranger.headers["X-CSRF-Token"] = stranger.get("/api/bootstrap").json()["csrf_token"]
+            self.assertEqual(stranger.post("/api/jobs", json=body).status_code, 404)
+        with patch("web.server.probe_video", return_value=2.):
+            response = self.client.post("/api/jobs", json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(self.client.post("/api/jobs", json=body).status_code, 409)
+        job_id = response.json()["id"]
+        row = self.worker.claim(0)
+        out = self.store.output(job_id)
+        out.mkdir(parents=True)
+        (out / "final.mp4").write_bytes(b"result")
+        write_json(out / "report.json", {"status": "complete", "video_mode": "audio_only"})
+        process = self.process(row)
+        self.worker.run_one(row, 0, process)
+        self.assertEqual(json.loads(process.stdin.getvalue())["target_audio"], str(self.store.upload_path(audio)))
+        result = self.client.get(f"/api/jobs/{job_id}").json()
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(set(result["files"]), {"source", "final.mp4"})
+        self.assertFalse(self.store.upload_path(audio).exists())
+
     def process(self, row, ok=True):
         return SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(json.dumps(
             {"type": "done", "id": row["id"], "ok": ok}) + "\n"))

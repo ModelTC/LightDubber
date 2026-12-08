@@ -32,13 +32,15 @@ def can_copy_video(source, stream, max_side):
         return False
 
 
-def run_stage(*, video, work_dir, max_side=0):
+def run_stage(*, video, work_dir, max_side=0, video_only=False):
     source = Path(video).resolve()
     work = Path(work_dir).resolve()
     work.mkdir(parents=True, exist_ok=True)
     prepared, audio, metadata = work / "video_25fps.mp4", work / "audio_16k.wav", work / "media.json"
     signature = {"source": str(source), "size": source.stat().st_size,
                  "mtime_ns": source.stat().st_mtime_ns, "max_side": max_side}
+    if video_only:
+        signature["video_only"] = True
     request_path = work / "request.json"
     if request_path.exists():
         if json.loads(request_path.read_text()) != signature:
@@ -62,21 +64,22 @@ def run_stage(*, video, work_dir, max_side=0):
     if not prepared.exists():
         temporary = work / "video.partial.mp4"
         encode = ["-vf", ",".join(filters), "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p"]
-        command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0"]
+        command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0"]
+        command += ["-an"] if video_only else ["-map", "0:a:0"]
         output = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)]
         copy = (os.getenv("DUB_KEEP_FINAL_ONLY") == "1" and source_info["format"].get("start_time") == "0.000000"
                 and can_copy_video(source, stream, max_side))
         if not copy or subprocess.run(command + ["-c:v", "copy"] + output).returncode:
             subprocess.run(command + encode + output, check=True)
         temporary.replace(prepared)
-    if not audio.exists():
+    if not video_only and not audio.exists():
         temporary = work / "audio.partial.wav"
         subprocess.run([
             "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:a:0",
             "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(temporary),
         ], check=True)
         temporary.replace(audio)
-    result = {"source_video": str(source), "working_video": str(prepared), "analysis_audio": str(audio),
+    result = {"source_video": str(source), "working_video": str(prepared), "analysis_audio": None if video_only else str(audio),
               "source": source_info, "working": probe(prepared), "time_origin_seconds": 0}
     temporary = work / "media.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")

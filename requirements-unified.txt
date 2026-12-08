@@ -41,6 +41,7 @@ tiktoken
 blobfile
 iopath
 decord==0.6.0
+webrtcvad-wheels==2.0.14
 pydub
 julius
 pyloudnorm

@@ -113,6 +113,13 @@ Set `TRANSLATION_MODEL` to a full model ID available to your TokenHub account. T
 bash scripts/serve.sh api --check-translation
 ```
 
+Standalone lip-sync uses the same worker and takes a video and a complete replacement soundtrack. In single-person mode, only speech frames with one visible face are eligible for editing. Match the two input durations within 0.2 seconds.
+
+```bash
+python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
+  --source input.mp4 --target-audio voice.wav --output synced.mp4
+```
+
 ### Use another API provider
 
 For a provider such as DeepSeek or OpenAI, configure the base URL, model ID, and the **name** of the environment variable that holds its key. The speech backend can be `lightx2v` for cloning or `openai_compatible` for a preset voice. Start the web service with your configuration and existing TBDub endpoint. For example, export `LLM_BASE_URL`, `LLM_MODEL_ID`, and your private `LIGHTDUBBER_LLM_API_KEY` for the translation service. Export `LIGHTX2V_API_KEY` for the voice service.
