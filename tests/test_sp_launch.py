@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts import serve_gpu
+from scripts import serve, serve_gpu
 from scripts.services import Services, exclusive_data
 from stages.checkpoints import FP8_MANIFEST, FP8_WEIGHTS
 
@@ -40,6 +40,16 @@ class GpuLaunchTests(unittest.TestCase):
                                 cwd=serve_gpu.ROOT, capture_output=True, text=True)
         self.assertEqual(launch.returncode, 2)
         self.assertIn("2, 4 or 8 GPUs", launch.stderr)
+
+    def test_studio_http_requires_a_loopback_address(self):
+        with patch.dict(os.environ, {"TRANSLATION_URL": "https://translation.example.test/v1",
+                                     "STUDIO_URL": "http://127.0.0.1:8081"}):
+            settings = serve.api_settings(translation_model="test")
+            self.assertEqual(settings["tts_url"], "http://127.0.0.1:8081")
+        with patch.dict(os.environ, {"TRANSLATION_URL": "https://translation.example.test/v1",
+                                     "STUDIO_URL": "http://studio.example.test:8081"}):
+            with self.assertRaisesRegex(ValueError, "Studio HTTP is allowed only on loopback"):
+                serve.api_settings(translation_model="test")
 
     def test_worker_and_renderer_device_assignment(self):
         for option, ids, backend in (("--gpu", "2", "qwen3tts"),

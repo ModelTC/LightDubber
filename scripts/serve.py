@@ -81,8 +81,10 @@ def replicas():
 def api_settings(*, translation_model=None):
     url = os.getenv("TRANSLATION_URL", TOKENHUB)
     voice_url = os.getenv("STUDIO_URL", STUDIO_API)
-    if any(urlsplit(address).scheme != "https" for address in (url, voice_url)):
-        raise ValueError("Remote API credentials require HTTPS URLs")
+    studio = urlsplit(voice_url)
+    studio_loopback = studio.scheme == "http" and studio.hostname in ("127.0.0.1", "::1")
+    if urlsplit(url).scheme != "https" or (studio.scheme != "https" and not studio_loopback):
+        raise ValueError("Remote API credentials require HTTPS; Studio HTTP is allowed only on loopback")
     return dict(translation_backend="openai_compatible", translation_url=url,
                 translation_model=translation_model or os.environ["TRANSLATION_MODEL"],
                 translation_api_key_env="TOKENHUB_API_KEY", tts_backend="lightx2v",
@@ -91,7 +93,7 @@ def api_settings(*, translation_model=None):
 
 def service_environment(config):
     env = dict(os.environ)
-    direct = {"localhost", "127.0.0.1"}
+    direct = {"localhost", "127.0.0.1", "::1"}
     providers = {urlsplit(TOKENHUB).hostname, urlsplit(STUDIO_API).hostname}
     hosts = {urlsplit(config.get(name, "")).hostname for name in ("translation_url", "tts_url")}
     bypass = dict.fromkeys(item for name in ("no_proxy", "NO_PROXY")
