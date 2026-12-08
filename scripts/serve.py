@@ -78,13 +78,13 @@ def replicas():
     return [(device, port + 2 * i, metrics + 2 * i) for i, device in enumerate(devices)]
 
 
-def api_settings():
+def api_settings(*, translation_model=None):
     url = os.getenv("TRANSLATION_URL", TOKENHUB)
     voice_url = os.getenv("STUDIO_URL", STUDIO_API)
     if any(urlsplit(address).scheme != "https" for address in (url, voice_url)):
         raise ValueError("Remote API credentials require HTTPS URLs")
     return dict(translation_backend="openai_compatible", translation_url=url,
-                translation_model=os.environ["TRANSLATION_MODEL"],
+                translation_model=translation_model or os.environ["TRANSLATION_MODEL"],
                 translation_api_key_env="TOKENHUB_API_KEY", tts_backend="lightx2v",
                 tts_url=voice_url, tts_api_key_env="LIGHTX2V_API_KEY")
 

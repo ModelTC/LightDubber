@@ -100,6 +100,15 @@ export DUB_GPUS=0,1,2,3,4,5,6,7
 bash scripts/serve_gpus.sh
 ```
 
+**使用 Studio 音色克隆。** 在私有服务环境中设置 `LIGHTX2V_API_KEY`，
+需要切换 Studio 实例时设置 HTTPS 的 `STUDIO_URL`。客户端通过 Studio 为各角色创建音色，
+再使用目标语言生成译音。识别、分人、对白分离和 TBDub 仍在本地运行。
+此模式无需 `.venv-tts` 和本地 Qwen3-TTS 权重。
+
+```bash
+DUB_GPUS=0 bash scripts/serve_gpus.sh --tts-backend lightx2v
+```
+
 **一个八卡 SP worker。** 两种拓扑占用同一组卡。切换前暂停新提交，在另一终端检查当前队列。以下命令在服务已启动过的各卡上以只读方式统计排队与运行中的任务，全部为零后，在原启动终端按 Ctrl+C，等启动器退出。
 
 ```bash

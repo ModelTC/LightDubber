@@ -42,21 +42,28 @@ class GpuLaunchTests(unittest.TestCase):
         self.assertIn("2, 4 or 8 GPUs", launch.stderr)
 
     def test_worker_and_renderer_device_assignment(self):
-        for option, ids in (("--gpu", "2"), ("--sp-gpus", "7,6,5,4,3,2,1,0")):
-            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as tmp:
+        for option, ids, backend in (("--gpu", "2", "qwen3tts"),
+                                     ("--sp-gpus", "7,6,5,4,3,2,1,0", "qwen3tts"),
+                                     ("--gpu", "2", "lightx2v")):
+            with self.subTest(ids=ids, backend=backend), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 template = json.loads((serve_gpu.ROOT / "config.example.json").read_text())
                 for name in ("asr_model", "alignment_model", "diar_model", "sam_audio_model", "tts_model"):
+                    if name == "tts_model" and backend == "lightx2v":
+                        continue
                     model = root / Path(template[name]).name
                     model.mkdir()
                     (model / FP8_WEIGHTS).touch()
                     (model / FP8_MANIFEST).touch()
                 environment = dict(DUB_RUN_ROOT=tmp, DUB_FP8_DIR=tmp, DUB_PYTHON=sys.executable,
                                    TTS_PYTHON=sys.executable, TOKENHUB_API_KEY="test", DUB_PORT_BASE="18320",
-                                   TBDUB_PORT_BASE="18441")
+                                   TBDUB_PORT_BASE="18441", LIGHTX2V_API_KEY="test-studio",
+                                   STUDIO_URL="https://studio.example.test")
+                if backend == "lightx2v":
+                    environment["TTS_PYTHON"] = str(root / "no-local-tts")
                 group = ids.split(",")
                 data_root = root / "gpu-workers"
-                with patch.dict(os.environ, environment), patch.object(sys, "argv", ["serve_gpu", option, ids]), \
+                with patch.dict(os.environ, environment), patch.object(sys, "argv", ["serve_gpu", option, ids, "--tts-backend", backend]), \
                         patch.object(serve_gpu, "check_ports"), patch.object(serve_gpu, "Services") as services, \
                         patch.object(serve_gpu, "start_models") as renderer:
                     def assert_group_locked():
@@ -73,6 +80,15 @@ class GpuLaunchTests(unittest.TestCase):
 
                 env = services.return_value.start.call_args.kwargs["env"]
                 self.assertEqual((env["DUB_GPUS"], env["DUB_JOBS_PER_GPU"]), (group[0], "1"))
+                settings = json.loads(Path(env["DUB_CONFIG"]).read_text())
+                self.assertEqual(settings["tts_backend"], backend)
+                self.assertNotIn("LIGHTX2V_API_KEY", settings)
+                if backend == "lightx2v":
+                    self.assertEqual(env["LIGHTX2V_API_KEY"], "test-studio")
+                    self.assertEqual(settings["tts_url"], "https://studio.example.test")
+                    self.assertNotIn("tts_model", settings)
+                else:
+                    self.assertNotIn("LIGHTX2V_API_KEY", env)
                 port = 18441 + 2 * int(group[0])
                 self.assertEqual(renderer.call_args.args[3], [(ids, port, port + 1)])
                 config = renderer.call_args.kwargs["tbdub_config"]

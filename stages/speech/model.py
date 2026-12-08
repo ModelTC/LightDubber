@@ -192,7 +192,8 @@ class LightX2VSpeechModel:
         audio, rate = sf.read(reference, dtype="float32")
         wav = io.BytesIO()
         sf.write(wav, audio, rate, format="WAV", subtype="PCM_16")
-        speaker_id = client.clone(reference.name, wav.getvalue(), text, language)
+        operation_id = hashlib.sha256(f"{cache_dir.resolve()}:{key}".encode()).hexdigest()
+        speaker_id = client.clone(reference.name, wav.getvalue(), text, language, idempotency_key=operation_id)
         write_json(cache_path, {"speaker_id": speaker_id})
         return speaker_id
 
@@ -205,9 +206,9 @@ class LightX2VSpeechModel:
         cache_dir.mkdir(parents=True, exist_ok=True)
         reference_locales = {
             "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
-            "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT",
+            "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT", "yue": "zh-HK",
         }
-        target_language = {"zh": "ZH_CN", "en": "EN_US"}.get(request["language"])
+        target_language = reference_locales[request["language"]]
         client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
         speaker_ids = {}
         try:
