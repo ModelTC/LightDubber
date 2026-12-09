@@ -1,42 +1,151 @@
 import subprocess
 import tempfile
 import unittest
+import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from runtime.utils import read_json, write_json
+from stages.lipsync.speaker_binding import bind_replacement
 from stages.lipsync.standalone import active_frames, visible_windows, run_stage
 from stages.prepare.run import run_stage as prepare_video
 
 
 class StandalonePlanTests(unittest.TestCase):
-    def test_edit_windows_stop_at_silence_missing_faces_ambiguity_and_cuts(self):
+    def test_inference_crosses_pauses_but_stops_at_missing_faces_ambiguity_and_cuts(self):
         def track(name, frames):
             return {"id": name, "frames": frames, "bboxes": [[0, 0, 32, 32]] * len(frames)}
         vision = {"fps": 25, "frames": 8,
-                  "tracks": [track("first", [0, 1, 2, 4, 5]), track("second", [5]), track("after_cut", [6, 7])]}
-        windows = visible_windows(vision, [True, True, False, True, True, True, True, True])
-        self.assertEqual([(a, b) for a, b, _ in windows], [(0, 2), (4, 5), (6, 8)])
+                  "tracks": [track("first", [0, 1, 2, 3, 5]), track("second", [5]), track("after_cut", [6, 7])]}
+        windows = list(visible_windows(vision, [True, True, False, True, True, True, True, True]))
+        self.assertEqual([(a, b) for a, b, _, _ in windows], [(0, 4), (6, 8)])
+        self.assertEqual(windows[0][3], [{"start": 0, "end": .08}, {"start": .12, "end": .16}])
         self.assertFalse(active_frames(np.zeros(640 * 8, dtype="<i2")).any())
 
-    def test_muted_video_uses_supplied_soundtrack_and_checks_duration(self):
+    def test_only_confirmed_face_can_resolve_competing_track(self):
+        def track(name):
+            return {"id": name, "frames": [0, 1], "bboxes": [[0, 0, 32, 32]] * 2}
+        vision = {"fps": 25, "frames": 2, "video_path": "video.mp4",
+                  "tracks": [track("speaker"), track("competing")]}
+        for confirmed, expected in [({"speaker"}, [(0, 2)]), ({"speaker", "competing"}, []), (set(), [])]:
+            with self.subTest(confirmed=confirmed), patch(
+                "stages.lipsync.standalone.confirm_ambiguous_tracks", return_value=confirmed
+            ):
+                windows = visible_windows(vision, [True, True], "landmarker.task")
+                self.assertEqual([(start, end) for start, end, _, _ in windows], expected)
+
+    def test_drives_keep_pause_audio_but_paste_windows_remain_speech_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, vision, plan = root / "source.wav", root / "vision.json", root / "plan.json"
+            samples = np.arange(6 * 640, dtype="<i2")
+            with wave.open(str(source), "wb") as speech:
+                speech.setparams((1, 2, 16000, len(samples), "NONE", "not compressed"))
+                speech.writeframes(samples.tobytes())
+            write_json(vision, {"fps": 25, "frames": 6, "video_path": "video.mp4",
+                                "tracks": [{"id": "face", "frames": list(range(6)),
+                                            "bboxes": [[0, 0, 32, 32]] * 6}]})
+            with patch("stages.lipsync.standalone.active_frames", return_value=[True, True, False, False, True, True]):
+                run_stage(vision=vision, audio=source, output=plan)
+            (job,) = read_json(plan)["jobs"]
+            self.assertEqual(job["target_speech_intervals"],
+                             [{"start": 0, "end": .08}, {"start": .16, "end": .24}])
+            with wave.open(job["drive_audio_path"]) as drive:
+                np.testing.assert_array_equal(np.frombuffer(drive.readframes(drive.getnframes()), dtype="<i2"), samples)
+
+    def test_continuous_inference_remains_bounded(self):
+        frames = 380
+        vision = {"fps": 25, "frames": frames,
+                  "tracks": [{"id": "face", "frames": list(range(frames)), "bboxes": [[0, 0, 32, 32]] * frames}]}
+        self.assertEqual([(a, b) for a, b, _, _ in visible_windows(vision, [True] * frames)],
+                         [(0, 375), (375, 380)])
+
+    def test_binds_renumbered_voices_across_shots_and_ignores_poster(self):
+        def track(key, first, last, active):
+            frames = list(range(first, last))
+            return {"id": key, "shot_id": "second" if first == 50 else "first", "frames": frames,
+                    "bboxes": [[0, 0, 32, 32]] * len(frames), "confidence": [.9] * len(frames),
+                    "asd_scores": [2 if f in active else -2 for f in frames]}
+
+        def turn(speaker, start, end):
+            return {"speaker_id": speaker, "start": start, "end": end}
+
+        vision = {"fps": 25, "frames": 100, "video_path": "video.mp4",
+                  "shots": [{"id": "first", "start_frame": 0, "end_frame": 50},
+                            {"id": "second", "start_frame": 50, "end_frame": 100}],
+                  "tracks": [track("a1", 0, 50, range(25)), track("b", 0, 50, range(25, 50)),
+                             track("poster", 10, 50, ()), track("a2", 50, 100, range(50, 75))]}
+        # During A's speech, a missed detection leaves B and the poster visible.
+        first_track = vision["tracks"][0]
+        for field in ("frames", "bboxes", "confidence", "asd_scores"):
+            del first_track[field][14:20]
+        identity = {"track_to_person": {"a1": "a", "a2": "a", "b": "b", "poster": "poster"},
+                    "tracks": vision["tracks"]}
+        diarization = {"source": [turn("speaker_0", 0, 1), turn("speaker_1", 1, 2),
+                                  turn("speaker_0", 2, 3)],
+                       "target": [turn("speaker_1", 0, 1), turn("speaker_0", 1, 2),
+                                  turn("speaker_1", 2, 4), turn("speaker_0", 3.2, 3.4)]}
+        labels, bindings, _ = bind_replacement(vision, identity, diarization)
+        self.assertEqual(bindings, {"speaker_1": "a", "speaker_0": "b"})
+        self.assertIsNone(labels[82])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in (("vision", vision), ("identity", identity), ("diarization", diarization)):
+                write_json(root / f"{name}.json", value)
+            samples = np.ones(100 * 640, dtype="<i2") * 400
+            with wave.open(str(root / "audio.wav"), "wb") as audio:
+                audio.setparams((1, 2, 16000, len(samples), "NONE", "not compressed"))
+                audio.writeframes(samples.tobytes())
+            with patch("stages.lipsync.standalone.active_frames", return_value=[True] * 100):
+                run_stage(vision=root / "vision.json", audio=root / "audio.wav", output=root / "plan.json",
+                          identity=root / "identity.json", diarization=root / "diarization.json")
+            plan = read_json(root / "plan.json")
+            self.assertEqual([job["person_id"] for job in plan["jobs"]], ["a", "a", "b"])
+            first_a, second_a, b = plan["jobs"]
+            self.assertEqual(first_a["target_speech_intervals"], [{"start": 0.0, "end": 1.0}])
+            self.assertEqual([record["frame"] for record in first_a["roi_records"] if not record["observed"]],
+                             list(range(14, 20)))
+            self.assertEqual(second_a["target_speech_intervals"],
+                             [{"start": 2.0, "end": 3.2}, {"start": 3.4, "end": 4.0}])
+            self.assertEqual(b["target_speech_intervals"], [{"start": 1.0, "end": 2.0}])
+            self.assertEqual(plan["speaker_binding"]["skipped_speech_frames"], 5)
+            with wave.open(first_a["drive_audio_path"]) as audio:
+                drive = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+            np.testing.assert_array_equal(drive[:25 * 640], samples[:25 * 640])
+            self.assertFalse(drive[25 * 640:].any())
+
+    def test_target_with_conflicting_timing_is_left_unbound(self):
+        from stages.lipsync.speaker_binding import replacement_people
+
+        source = ["first"] * 25 + ["second"] * 25
+        both = {"first": "person_a", "second": "person_b"}
+        self.assertEqual(replacement_people(source, ["one_voice"] * 50, both, 25), {})
+        self.assertEqual(replacement_people(source, [None] * 15 + ["new"] * 35, both, 25), {})
+
+    def test_muted_video_and_target_audio_stop_at_shorter_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             video, audio = root / "muted.mp4", root / "audio.wav"
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=25",
                             "-t", "1", "-an", str(video)], check=True)
-            prepared = prepare_video(video=video, work_dir=root / "work", video_only=True)
-            vision, plan = root / "vision.json", root / "render_plan.json"
-            write_json(vision, {"frames": 25, "fps": 25, "video_path": prepared["working_video"], "tracks": []})
-            for duration in (0.9, 2.0):
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220",
-                                "-t", str(duration), str(audio)], check=True)
-                if duration == 2.0:
-                    with self.assertRaisesRegex(ValueError, "duration"):
-                        run_stage(vision=vision, audio=audio, output=plan)
-                else:
+            for duration, frames in ((0.6, 15), (1.0, 25), (2.0, 25)):
+                with self.subTest(duration=duration):
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220",
+                                    "-t", str(duration), str(audio)], check=True)
+                    prepared = prepare_video(video=video, work_dir=root / f"work-{duration}",
+                                             video_only=True, target_audio=audio)
+                    track = prepared["working"]["streams"][0]
+                    self.assertEqual(int(track["nb_frames"]), frames)
+                    vision, plan = root / "vision.json", root / "render_plan.json"
+                    write_json(vision, {"frames": frames, "fps": 25, "video_path": prepared["working_video"], "tracks": []})
                     run_stage(vision=vision, audio=audio, output=plan)
                     saved = read_json(plan)
                     self.assertEqual(saved["jobs"], [])
-                    self.assertTrue(Path(saved["target_audio_path"]).is_file())
+                    self.assertEqual(saved["frames"], frames)
+                    audio_duration = float(subprocess.check_output([
+                        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                        "-of", "csv=p=0", saved["target_audio_path"],
+                    ]))
+                    self.assertAlmostEqual(audio_duration, frames / 25)

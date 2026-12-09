@@ -15,7 +15,7 @@ if __name__ == "__main__":
     parser.add_argument("--merge-speaker-turns", action=argparse.BooleanOptionalAction, default=None,
                         help="合并同一人连续发言；不跨换人、重叠或切镜，默认沿用配置")
     parser.add_argument("--context-seconds", type=float, help="覆盖 TBDub 输入视频前后上下文秒数；贴回上下文不会超过此值")
-    parser.add_argument("--transition-seconds", type=float, help="覆盖原片与 TBDub 画面的贴回淡变宽度（秒）")
+    parser.add_argument("--transition-seconds", type=float, help=argparse.SUPPRESS)  # Legacy CLI flag.
     parser.add_argument("--analysis-plan", help="复用相同原片的说话人/人脸分析计划")
     parser.add_argument("--source-audio-manifest", help="复用相同原片分离出的对白和背景")
     parser.add_argument("--dialogue", help="复用相同分析计划已完成的翻译/配音结果")

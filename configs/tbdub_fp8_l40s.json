@@ -46,7 +46,7 @@
   "replace_border_latents": true,
   "border_width": 1,
   "color_correction": true,
-  "tbdub_gpu_color": true,
+  "tbdub_gpu_color": false,
   "save_lossless": true,
   "request_defaults": {
     "size": [

@@ -78,14 +78,13 @@ class RetentionTests(unittest.TestCase):
 
         video, audio = upload("silent.mp4"), upload("drive.wav")
         body = {"output_mode": "lipsync", "upload_id": video, "audio_upload_id": audio}
-        with patch("web.server.probe_video", side_effect=[2., 5.]):
-            self.assertEqual(self.client.post("/api/jobs", json=body).status_code, 422)
         with TestClient(self.app) as stranger:
             stranger.headers["X-CSRF-Token"] = stranger.get("/api/bootstrap").json()["csrf_token"]
             self.assertEqual(stranger.post("/api/jobs", json=body).status_code, 404)
-        with patch("web.server.probe_video", return_value=2.):
+        with patch("web.server.probe_video", side_effect=[5., 2.]):
             response = self.client.post("/api/jobs", json=body)
             self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.json()["duration"], 2.0)
             self.assertEqual(self.client.post("/api/jobs", json=body).status_code, 409)
         job_id = response.json()["id"]
         row = self.worker.claim(0)

@@ -268,12 +268,11 @@ class Compose(Node):
     description = "贴回口型画面并封装最终声音，可生成原片对比。"
     inputs = (port("plan", "RENDER_PLAN"), port("render", "RENDER"))
     outputs = (port("video", "VIDEO"), port("report", "REPORT"))
-    parameters = (parameter("transition_seconds", "number", "边缘过渡（秒）", .08, min=0, max=1),
-                  parameter("comparison", "boolean", "生成并排对比", True))
+    parameters = (parameter("comparison", "boolean", "生成并排对比", True),)
 
     def execute(self, context, inputs, parameters):
         video = context.directory / "final.mp4"
         comparison = context.directory / "comparison.mp4" if parameters["comparison"] else None
         context.call("video", "stages.postprocess.run", plan=inputs["plan"], manifest=inputs["render"], output=video,
-                     comparison=comparison, transition_seconds=parameters["transition_seconds"])
+                     comparison=comparison)
         return {"video": str(video), "report": str(video.with_suffix(".json"))}

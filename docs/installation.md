@@ -113,7 +113,7 @@ Set `TRANSLATION_MODEL` to a full model ID available to your TokenHub account. T
 bash scripts/serve.sh api --check-translation
 ```
 
-Standalone lip-sync uses the same worker and takes a video and a complete replacement soundtrack. In single-person mode, only speech frames with one visible face are eligible for editing. Match the two input durations within 0.2 seconds.
+Standalone lip sync uses the same worker and accepts a video and a complete replacement soundtrack. The result follows the shorter input duration. For multi-person footage, keep the replacement dialogue in the same order and timing as the original. The worker identifies the original speakers and matches replacement voices to face tracks using temporal overlap. It keeps the original picture where the speaker is unclear, out of frame, or overlapping another voice in the mixed track. Single-person footage can use new dialogue directly. Inference runs within a shot in windows of up to 15 seconds, and the finished video uses the replacement soundtrack.
 
 ```bash
 python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
@@ -124,8 +124,8 @@ python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
 
 For translated dialogue, submit a source video and a target language. Pass
 `--no-sync-lips` to preserve the original frames. For lip sync with a supplied
-soundtrack, use `--output-mode lipsync --target-audio <file>`. Supply a video
-and an audio track whose durations differ by at most 0.2 seconds.
+soundtrack, use `--output-mode lipsync --target-audio <file>`. The worker
+uses the shorter of the video and audio durations.
 
 An external worker can pass `--api <service-url> --request-id <stable-id>
 --receipt <private-file>` to `scripts/dub_video.py`. Keep the receipt on

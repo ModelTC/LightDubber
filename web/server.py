@@ -35,6 +35,8 @@ STAGES = {
     "target": "准备口型片段", "rois": "准备人物编辑区域", "render": "生成同步口型",
     "compose": "拼接视频", "adaptive_duration": "按配音调整画面时长", "report": "整理结果报告",
     "audio_nemotron3": "识别对白与说话人",
+    "speaker_diarization": "识别原声和配音中的说话人",
+    "speaker_vision": "定位原片说话人",
 }
 PROGRESS_STAGES = ["prepare", "vision", "identity", "audio_nemotron3", "fusion", "source_separation",
                    "speech", "audio_mix", "target", "rois", "render", "compose", "report"]
@@ -537,8 +539,7 @@ def create_app(settings=None, start_worker=True):
             if lipsync:
                 duration = probe_video(store.upload_path(body.upload_id), settings, require_audio=False)
                 audio_duration = probe_video(store.upload_path(body.audio_upload_id), settings, audio_only=True)
-                if abs(duration - audio_duration) > .2:
-                    raise HTTPException(422, "目标音频和视频的时长差应在 0.2 秒以内")
+                duration = min(duration, audio_duration)
             else:
                 duration = probe_video(store.upload_path(body.upload_id), settings)
         require_upload_space(settings)

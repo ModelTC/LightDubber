@@ -113,7 +113,7 @@ TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 bash scripts/serve.sh api --check-translation
 ```
 
-独立对口型与译制共用 Worker。上传视频和完整目标音轨，两者时长差须在 0.2 秒以内。单人模式只编辑有语音且恰有一张可见人脸的画面，成片使用目标音轨。
+独立对口型与译制共用 Worker。上传视频和完整目标音轨，成片按两者中较短的时长生成。多人素材会分析原片说话人与人脸轨迹，再按两条音轨的对白时间重合度绑定新声音。请让新配音沿用原对白的顺序和时间。只有绑定明确且选中人物可见的片段会编辑嘴型。混音中两人同时说话的片段保留原画。单人素材可以直接使用新配音。推理在同一镜头内连续处理，每窗最长 15 秒，成片使用目标音轨。
 
 ```bash
 python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
