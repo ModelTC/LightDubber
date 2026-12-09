@@ -29,6 +29,8 @@ class Job:
                    **{name: file_signature(value) if value else None
                       for name in ("analysis_plan", "source_audio_manifest", "dialogue")
                       for value in (getattr(self.inputs, name),)}}
+        if config.get("output_mode") == "lipsync":
+            request["target_audio"] = file_signature(Path(args.target_audio).resolve())
         state_path = self.paths.state
         if state_path.exists():
             state = read_json(state_path)

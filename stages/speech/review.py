@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from runtime.clients import API_ATTEMPTS, Translator
-from runtime.languages import LANGUAGES
+from runtime.languages import language_name
 from runtime.utils import write_json
 from stages.recognition.utils import transcript_language
 from stages.speech.clause_timing import SENTENCE_END
@@ -127,7 +127,7 @@ def dialogue_review_prompts(payload):
         'omission, addition, or consistency. For source_issues, reason must be source_unclear. '
         'Return the JSON corrections directly. Do not include analysis, explanations, or commentary. '
     )
-    system += f"\nTarget language: {LANGUAGES[payload['target_language']]}."
+    system += f"\nTarget language: {language_name(payload['target_language'])}."
     dialogue = []
     for row in payload["dialogue"]:
         item = {key: value for key, value in row.items()

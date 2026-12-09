@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.configure import ROOT, configure
-from scripts.serve import (TOKENHUB, executable, healthy, path_setting, port_url, run_directory,
+from scripts.serve import (TOKENHUB, api_settings, executable, healthy, key, path_setting, port_url, run_directory,
                            sample_translation, service_environment, start_models, terminate)
 from scripts.services import Services, check_ports, exclusive_data
 from stages.checkpoints import FP8_WEIGHTS, is_packed
@@ -32,6 +32,7 @@ def main():
     devices.add_argument("--gpu", type=int, help="Physical NVIDIA device index")
     devices.add_argument("--sp-gpus", metavar="IDS", help="Two, four or eight comma-separated NVIDIA indices for TBDub sequence parallelism. "
                          "The first device also runs the speech and face models.")
+    parser.add_argument("--tts-backend", choices=("qwen3tts", "lightx2v"), default="qwen3tts")
     parser.add_argument("--key-file", type=Path, default=ROOT.parent / "key")
     parser.add_argument("--check-translation", action="store_true")
     args = parser.parse_args()
@@ -62,24 +63,35 @@ def main():
         }
     python = executable(os.getenv("DUB_PYTHON", ROOT / ".venv/bin/python"))
     models = path_setting("MODEL_DIR", ROOT / "models")
-    config = configure(models, python, translation_backend="openai_compatible",
-                       translation_url=TOKENHUB, translation_api_key_env="TOKENHUB_API_KEY",
-                       translation_model=os.getenv("TRANSLATION_MODEL", DEFAULT_MODEL),
-                       translation_options=json.loads(os.getenv("TRANSLATION_OPTIONS", '{"thinking":{"type":"disabled"}}')),
-                       tts_python=path_setting("TTS_PYTHON", ROOT / ".venv-tts/bin/python"))
+    translation_model = os.getenv("TRANSLATION_MODEL", DEFAULT_MODEL)
+    if args.tts_backend == "lightx2v":
+        settings = api_settings(translation_model=translation_model)
+    else:
+        settings = dict(translation_backend="openai_compatible",
+                        translation_url=TOKENHUB,
+                        translation_api_key_env="TOKENHUB_API_KEY",
+                        translation_model=translation_model,
+                        tts_python=path_setting("TTS_PYTHON", ROOT / ".venv-tts/bin/python"))
+    config = configure(models, python, **settings,
+                       translation_options=json.loads(os.getenv("TRANSLATION_OPTIONS", '{"thinking":{"type":"disabled"}}')))
     env = service_environment(config)
     env["PATH"] = os.pathsep.join((str(Path(python).parent), str(Path(python).resolve().parent), env["PATH"]))
-    key = tokenhub_key(args.key_file)
+    secrets = {"TOKENHUB_API_KEY": tokenhub_key(args.key_file)}
     env.pop("TOKENHUB_API_KEY", None)
     env.pop("LIGHTX2V_API_KEY", None)
     if args.check_translation:
-        sample_translation(python, config, {**env, "TOKENHUB_API_KEY": key})
+        sample_translation(python, config, {**env, **secrets})
         return
 
-    executable(config["tts_python"])
+    model_names = ["asr_model", "alignment_model", "diar_model", "sam_audio_model"]
+    if args.tts_backend == "lightx2v":
+        secrets["LIGHTX2V_API_KEY"] = key("LIGHTX2V_API_KEY")
+    else:
+        executable(config["tts_python"])
+        model_names.append("tts_model")
     checkout = path_setting("LIGHTX2V_PATH", ROOT.parent / "LightX2V")
     fp8 = path_setting("DUB_FP8_DIR", models / "fp8-hub")
-    for name in ("asr_model", "alignment_model", "diar_model", "sam_audio_model", "tts_model"):
+    for name in model_names:
         directory = fp8 / Path(config[name]).name
         if not is_packed(directory) or not (directory / FP8_WEIGHTS).is_file():
             raise FileNotFoundError(f"Missing standalone {name} checkpoint in {directory}")
@@ -98,7 +110,8 @@ def main():
     env.setdefault("LIGHTDUBBER_SAM_COMPILE", "1")
     env.setdefault("LIGHTDUBBER_SAM_WARMUP_SECONDS", str(config["sam_audio_chunk_seconds"]))
     env.setdefault("LIGHTDUBBER_S3FD_FP16", "1")
-    env.setdefault("LIGHTDUBBER_TTS_CUDA_GRAPH", "1")
+    if args.tts_backend == "qwen3tts":
+        env.setdefault("LIGHTDUBBER_TTS_CUDA_GRAPH", "1")
     env.setdefault("LIGHTDUBBER_ASR_CUDA_GRAPH", "1")
     env.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
     os.umask(0o077)
@@ -120,7 +133,7 @@ def main():
                                    "--workers", "1", "--no-access-log"], pass_fds=lock_fds,
                            env=dict(DUB_CONFIG=str(config_path), DUB_DATA_DIR=str(data), DUB_GPUS=str(gpu),
                                     DUB_PYTHON=python, DUB_JOBS_PER_GPU="1", DUB_KEEP_FINAL_ONLY="1",
-                                    TOKENHUB_API_KEY=key))
+                                    **secrets))
             services.ready("web", port_url(port) + "/healthz", healthy, timeout)
             print(f"Worker ready at {port_url(port)} (pipeline GPU {gpu}, TBDub GPUs {gpu_ids})", flush=True)
             services.wait()

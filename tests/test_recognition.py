@@ -3,11 +3,23 @@ import unittest
 from unittest.mock import Mock
 
 from stages.recognition.alignment import repair_word_times
-from stages.recognition.utils import SAMPLE_RATE, label_words, sentence_segments
+from stages.recognition.utils import SAMPLE_RATE, label_words, sentence_segments, transcription_windows
 
 
 def words(*items):
     return [{"word": text, "start": start, "end": end} for text, start, end in items]
+
+
+class TranscriptionWindowTests(unittest.TestCase):
+    def test_language_detection_uses_pauses_and_nonoverlapping_speaker_changes(self):
+        turns = [{"start": start, "end": end, "speaker_id": speaker} for start, end, speaker in
+                 [(1, 4, "a"), (4.2, 8, "a"), (8, 10, "b"), (9, 11, "a"), (12, 14, "a")]]
+        self.assertEqual(list(transcription_windows(15, turns)), [
+            {"start": 0, "end": 8}, {"start": 8, "end": 11.5}, {"start": 11.5, "end": 15}])
+
+    def test_long_unbroken_speech_keeps_overlapping_windows(self):
+        self.assertEqual(list(transcription_windows(30)), [
+            {"start": 0, "end": 25}, {"start": 23, "end": 30}])
 
 
 class AlignmentRepairTests(unittest.TestCase):

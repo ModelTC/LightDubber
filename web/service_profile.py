@@ -51,6 +51,8 @@ def service_profile(config):
 
 
 def job_models(state, active_profile, output_mode="dubbing"):
+    if output_mode == "lipsync":
+        return [{"stage": "人脸跟踪", "name": "S3FD"}, {"stage": "口型", "name": "TBDub Student · LightX2V"}]
     config = state.get("request", {}).get("config")
     models = model_list(config) if config else active_profile["models"]
     if output_mode == "subtitles":  # Historical jobs ran only the recognition and translation stages.

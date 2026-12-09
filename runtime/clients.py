@@ -207,15 +207,16 @@ class LightX2VSpeechSynthesizer:
             self.session.close()
             raise ValueError(f"Set {api_key_env} to a LightX2V Studio API key")
 
-    def clone(self, filename, audio, text, language):
+    def clone(self, filename, audio, text, language, *, idempotency_key):
         audio, duration = studio_clone_clip(audio)
-        data = {"provider": "fish_s2", "language": language, "start_sec": "0", "end_sec": str(duration)}
+        data = {"language": language, "start_sec": "0", "end_sec": str(duration)}
         if text:
             data.update(reference_mode="manual", text=text)
         # Only a connection timeout or explicit rate limit can safely resubmit the clone.
         response = request_api(
             self.session.post, f"{self.url}/api/v1/voice/clone", "LightX2V Studio Fish S2 Pro voice clone",
-            retry_statuses=(429,), data=data, files={"file": (filename, audio, "audio/wav")}, timeout=(10, 240),
+            retry_statuses=(429,), headers={"Idempotency-Key": idempotency_key},
+            data=data, files={"file": (filename, audio, "audio/wav")}, timeout=(10, 240),
         )
         result = response.json()
         speaker_id = result.get("speaker_id")
@@ -225,10 +226,19 @@ class LightX2VSpeechSynthesizer:
             raise ValueError("LightX2V did not create the requested Fish Audio S2 Pro voice")
         return speaker_id
 
-    def __call__(self, text, speaker_id, language=None):
-        body = {"speaker_id": speaker_id, "text": text, "speed": 1.0}
-        if language:
-            body["language"] = language
+    def dub(self, grant, reference, reference_text, text, language):
+        with reference.open("rb") as audio:
+            response = request_api(
+                self.session.post, f"{self.url}/internal/dubbing/speech",
+                "Studio task-scoped Fish synthesis", studio_synthesis=True,
+                headers={"X-Studio-Dub-Grant": grant},
+                files={"file": (reference.name, audio.read(), "audio/wav")},
+                data={"text": text, "reference_text": reference_text, "language": language},
+                allow_redirects=False, timeout=(10, 180))
+        return response.content
+
+    def __call__(self, text, speaker_id, language):
+        body = {"speaker_id": speaker_id, "text": text, "speed": 1.0, "language": language}
         response = request_api(self.session.post, f"{self.url}/api/v1/voice/clone/tts",
                                "LightX2V Studio Fish S2 Pro speech synthesis", studio_synthesis=True,
                                json=body, timeout=(10, 180))

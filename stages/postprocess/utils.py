@@ -10,6 +10,8 @@ from uuid import uuid4
 import numpy as np
 import soundfile as sf
 
+from stages.prepare.utils import timeline_audio_filter
+
 SAMPLE_RATE = 48000
 
 
@@ -39,7 +41,7 @@ def extract_audio(video, output, reuse=False):
     temporary = temporary_path(output)
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-        "-i", str(video), "-map", "0:a:0", "-vn", "-ar", str(SAMPLE_RATE),
+        "-i", str(video), "-map", "0:a:0", "-vn", "-af", timeline_audio_filter(SAMPLE_RATE),
         "-ac", "2", "-c:a", "pcm_f32le", str(temporary),
     ], check=True)
     audio, rate = sf.read(temporary, dtype="float32", always_2d=True)

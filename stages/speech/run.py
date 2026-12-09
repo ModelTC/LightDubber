@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -21,9 +22,10 @@ from stages.speech.model import create_speech_model, qwen_resume_request, synthe
 from stages.speech.source_timing import MAX_VOICE_REFERENCE_SECONDS, refine_source_intervals
 from stages.speech.review import review_translations
 from stages.speech.timing import (MAX_TEMPO, NATURAL_DURATION_TOLERANCE, TIMING_POLICY, SourcePauses,
-                                  available_seconds, natural_duration_bounds, placement, spoken_seconds)
+                                  available_seconds, natural_duration_bounds, placement, spoken_seconds, text_units)
 from stages.speech.translation import (
     anchored_source_clauses,
+    duration_shortening_budget,
     retry_translation_prompt,
     timed_translated_text,
     timed_translation_prompt,
@@ -55,6 +57,7 @@ class SpeechRequest:
     translation_api_key_env: str = "LIGHTDUBBER_LLM_API_KEY"
     translation_options: dict = field(default_factory=dict)
     tts_backend: str = "qwen3tts"
+    studio_speech: bool = False
     tts_url: str = ""
     tts_api_key_env: str = "LIGHTDUBBER_TTS_API_KEY"
     tts_voice: str = "alloy"
@@ -479,7 +482,7 @@ def synthesize(records, references, config, output, attempt=0, *, voice_clone_ca
         batch = {"model": backend.name, "device": config.device,
                  "language": config.target_language, "rows": rows}
         if config.tts_backend == "lightx2v":
-            batch.update(source_language=config.source_language,
+            batch.update(source_language=config.source_language, studio_speech=getattr(config, "studio_speech", False),
                          voice_clone_cache_dir=str(voice_clone_cache_dir or output / "voice_clones"))
         elif config.tts_backend == "qwen3tts":
             batch = qwen_resume_request(request, batch)
@@ -650,6 +653,11 @@ def retry_translation_one(row, *, attempts, conversation, config, output, versio
         prompt = retry_translation_prompt(row, conversation, language, config.target_language, attempts[row["id"]])
         response = ask_translator(translator, prompt, output, translation_system_prompt(config.target_language, row))
         text, clauses = parse_translation(row, response, output)
+        budget = duration_shortening_budget(row, attempts[row["id"]], config.target_language)
+        if budget is not None and text_units(text, config.target_language) > budget:
+            # Keep the measured candidate when the rewrite misses its shortening
+            # budget. fit_dialogue will reuse its audio instead of synthesizing it.
+            return row
         history = [*row["translation_history"], {"round": version - 1, "source_text": row["text"],
                     "text": text, "review": "duration_rewrite", "available_seconds": available_seconds(row)}]
         proposal = {**row, "target_text": text, "raw_model_text": response, "translation_history": history,
@@ -687,9 +695,20 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
             if not pending:
                 break
             pending = retry_translations(pending, attempts, records, config, version_output, version)
+        current = []
         for row in pending:
-            attempts[row["id"]].append({"version": version, "text": row["target_text"], "takes_seconds": []})
-        current = pending
+            text = " ".join(unicodedata.normalize("NFC", row["target_text"]).split())
+            previous = next((item for item in attempts[row["id"]]
+                             if item["takes_seconds"] and
+                             " ".join(unicodedata.normalize("NFC", item["text"]).split()) == text), None)
+            attempt = {"version": version, "text": row["target_text"], "takes_seconds": []}
+            attempts[row["id"]].append(attempt)
+            if previous is not None:
+                attempt.update(reused_version=previous["version"], takes_seconds=list(previous["takes_seconds"]))
+                locked.append(row)
+            else:
+                current.append(row)
+        rewrite = []
         for take in range(1, tts_takes + 1):
             if not current:
                 break
@@ -699,6 +718,7 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
             measured = synthesize(candidates, references, config, take_output, attempt=version - 1,
                                   voice_clone_cache_dir=voice_clone_cache_dir)
             accepted = set()
+            shorten = set()
             for row in measured:
                 key = row["id"]
                 attempt = attempts[key][-1]
@@ -717,8 +737,12 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
                                      "duration_attempts": attempts[key], "duration_fit_complete": True}
                     save_record(output, finished[key])
                     accepted.add(key)
-            current = [row for row in current if row["id"] not in accepted]
-        pending = current
+                elif (spoken_seconds(row) > natural_duration_bounds(row)[1]
+                      and version < translation_versions and not row.get("manual_translation")):
+                    rewrite.append(row)
+                    shorten.add(key)
+            current = [row for row in current if row["id"] not in accepted | shorten]
+        pending = [*current, *rewrite]
     exhausted = [row["id"] for row in [*pending, *locked] if row["id"] not in best]
     if exhausted:
         write_json(output / "tts_generation_error.json", {"utterances": exhausted, "duration_attempts": attempts})
@@ -842,7 +866,8 @@ def assemble(records, references, plan, config, output):
     utterances, failures = [], []
     aligner = None
     model_path = getattr(config, "alignment_model", "")
-    if model_path and any(row.get("clause_anchors") for row in records):
+    from runtime.languages import SOURCE_LANGUAGES
+    if model_path and config.target_language in SOURCE_LANGUAGES and any(row.get("clause_anchors") for row in records):
         import torch
         from stages.recognition.model import QwenForcedAligner
 
@@ -1055,14 +1080,14 @@ def run_stage(*, plan, speech_source, output_dir, source_language, target_langua
               duration_mode="fixed", translation_backend="lightllm",
               translation_api_key_env="LIGHTDUBBER_LLM_API_KEY", translation_options=None, tts_backend="qwen3tts",
               tts_url="", tts_api_key_env="LIGHTDUBBER_TTS_API_KEY", tts_voice="alloy",
-              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model=""):
+              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model="", studio_speech=False):
     request = SpeechRequest(
         plan=plan, speech_source=speech_source, output_dir=output_dir,
         source_language=source_language, target_language=target_language,
         translation_url=translation_url, translation_model=translation_model, tts_model=tts_model,
         device=device, seed=seed, duration_mode=duration_mode,
         translation_backend=translation_backend, translation_api_key_env=translation_api_key_env,
-        translation_options=translation_options or {},
+        translation_options=translation_options or {}, studio_speech=studio_speech,
         tts_backend=tts_backend, tts_url=tts_url, tts_api_key_env=tts_api_key_env,
         tts_voice=tts_voice, tts_python=tts_python, qwen_x_vector_only_mode=qwen_x_vector_only_mode,
         alignment_model=alignment_model,

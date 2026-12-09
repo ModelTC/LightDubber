@@ -157,8 +157,7 @@ def analyze_video(video_path, output_json, work_dir, *, audio_path, detector_wei
     video_path, output_json = Path(video_path), Path(output_json)
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    audio_path = Path(audio_path)
-    detector_weights, asd_weights = Path(detector_weights), Path(asd_weights)
+    detector_weights = Path(detector_weights)
     capture = cv2.VideoCapture(str(video_path))
     fps = float(capture.get(cv2.CAP_PROP_FPS))
     frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -211,6 +210,11 @@ def analyze_video(video_path, output_json, work_dir, *, audio_path, detector_wei
                            "detection_scale": detection_scale, "confidence": confidence,
                            "min_face_size": min_face_size, "max_gap": max_gap,
                            "iou_threshold": iou_threshold, "min_track_frames": min_track_frames}}
+    if audio_path is None:
+        result["audio_path"] = None
+        result["models"] = {"detector": str(detector_weights)}
+        write_json(output_json, result)
+        return result
     # ASD 必须配原片音频；译音不能用于判断原画面中的发言人。
     sample_rate, waveform = wavfile.read(audio_path)
     if sample_rate != 16000 or waveform.ndim != 1:
@@ -260,7 +264,7 @@ def analyze_video(video_path, output_json, work_dir, *, audio_path, detector_wei
     return result
 
 
-def run_stage(*, video, audio, output, work_dir, s3fd_model, loconet_model,
+def run_stage(*, video, audio=None, output, work_dir, s3fd_model, loconet_model=None,
               device="cuda:0", detection_scale=1., confidence=.5, grounding_model=None):
     if detection_scale <= 0 or not 0 < confidence <= 1:
         raise ValueError("Require positive detection scale and confidence in (0, 1]")

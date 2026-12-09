@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 STAGE_LOG_GROUPS = {
-    "01_recognition": ("prepare", "audio_nemotron3", "vision", "identity", "fusion"),
+    "01_recognition": ("prepare", "audio_nemotron3", "vision", "speaker_diarization", "speaker_vision", "identity", "fusion"),
     "02_separation": ("source_separation",),
     "03_translation_and_tts": ("speech",),
     "04_render": ("audio_mix", "target", "rois", "render", "compose", "report"),

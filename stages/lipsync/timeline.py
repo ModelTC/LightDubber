@@ -231,15 +231,19 @@ def prepared_audio(manifest_path, target_video, duration):
     return mixed_path.resolve(), speech_path.resolve(), mono
 
 
-def write_drive(path, mono, job, fps):
+def write_drive(path, mono, job, fps, *, speech_only=True, guard_seconds=SPEECH_GUARD):
     first = round(job["start_frame"] * 16000 / fps)
     last = round(job["end_frame"] * 16000 / fps)
     drive = np.zeros(last - first, dtype=np.int16)
-    for interval in job["target_speech_intervals"]:
-        left = max(first, round((interval["start"] - SPEECH_GUARD) * 16000))
-        right = min(last, round((interval["end"] + SPEECH_GUARD) * 16000), len(mono))
-        if right > left:
-            drive[left - first:right - first] = mono[left:right]
+    if speech_only:
+        for interval in job["target_speech_intervals"]:
+            left = max(first, round((interval["start"] - guard_seconds) * 16000))
+            right = min(last, round((interval["end"] + guard_seconds) * 16000), len(mono))
+            if right > left:
+                drive[left - first:right - first] = mono[left:right]
+    else:
+        context = mono[first:last]
+        drive[:len(context)] = context
     with path.open("xb") as output, wave.open(output, "wb") as waveform:
         waveform.setnchannels(1)
         waveform.setsampwidth(2)
