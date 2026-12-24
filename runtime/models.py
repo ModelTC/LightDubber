@@ -1,5 +1,7 @@
 """Process-local model ownership for an explicitly enabled resident worker."""
 
+import os
+from contextlib import contextmanager
 from threading import RLock
 
 _enabled = False
@@ -32,3 +34,38 @@ def info():
     with _lock:
         return {"enabled": _enabled, "model_count": len(_models), "load_count": sum(_loads.values()),
                 "models": [{"key": list(key), "loads": _loads[key]} for key in _models]}
+
+
+@contextmanager
+def sam_device(model, device):
+    path = os.getenv("DUB_VRAM_LOCK")
+    if not path or not device.startswith("cuda"):
+        yield
+        return
+
+    import fcntl
+    import torch
+
+    # Keep the ASR decoder and its CUDA graph at their original addresses.
+    parked = []
+    for key, value in _models.items():
+        if key[0] == "qwen3_asr":
+            parked.append(value[0].model.audio_tower)
+        elif key[0] == "qwen3_aligner":
+            parked.append(value[0])
+
+    def move(modules, target):
+        for module in modules:
+            module.to(target, non_blocking=True)
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            move(parked, "cpu")
+            model.transformer.to(device, non_blocking=True)
+            yield
+        finally:
+            move([model.transformer], "cpu")
+            move(parked, device)

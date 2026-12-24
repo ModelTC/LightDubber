@@ -35,7 +35,10 @@ def main():
     parser.add_argument("--tts-backend", choices=("qwen3tts", "lightx2v"), default="qwen3tts")
     parser.add_argument("--key-file", type=Path, default=ROOT.parent / "key")
     parser.add_argument("--check-translation", action="store_true")
+    parser.add_argument("--low-vram", action="store_true", help="Share one GPU between SAM and TBDub")
     args = parser.parse_args()
+    if args.low_vram and args.sp_gpus:
+        parser.error("--low-vram requires a single --gpu")
     if args.gpu is not None:
         gpus = [args.gpu]
     else:
@@ -119,6 +122,8 @@ def main():
         lock_fds = tuple(locks.enter_context(exclusive_data(root / f"gpu{device}" / "data"))
                          for device in sorted(gpus))
         directory = run_directory(root, f"gpu{gpu}")
+        if args.low_vram:
+            env["DUB_VRAM_LOCK"] = str(directory / "vram.lock")
         config_path = directory / "config.json"
         config_path.write_text(json.dumps(config, indent=2) + "\n")
         if args.sp_gpus:
