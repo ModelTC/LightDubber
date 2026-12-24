@@ -132,6 +132,17 @@ The launcher starts the local model services required by the selected mode. For 
 
 The Studio editor uses local models by default and accepts `--backend api` for hosted translation and speech. Add `--public` to share the web UI. [GPU allocation, service logs, and shutdown](docs/installation.md#operations) · [Studio editor guide (Chinese)](docs/studio.md)
 
+### Video translation in LightX2V Studio
+
+Go to **Create → Video Generation → Video Translation**, upload a video, select a model and target language, and choose whether to sync lips.
+
+- **LightDubber** translates dialogue line by line, clones voices, and mixes the original background back in. Choose it when ambient sound matters.
+- **Seed Audio 1.5** (`SeedAudioDub`) uses Volcengine Ark to generate a dubbed soundtrack and subtitles. It favors conversational phrasing and aims to retain the original voice and tone. Background sounds may be quieter.
+
+With lip sync enabled, both models use LightDubber to match speakers to faces and TBDub to animate the matched lips. Segments without a reliable face match receive audio only.
+
+**Seed setup** requires the LightX2V Studio backend. Enable `dub / SeedAudioDub` in the Studio pipeline and worker configurations. Set `ARK_API_KEY` (or `VOLCENGINE_LLM_API_KEY`) and the S3-compatible storage configuration `DATA_URL` on the worker. Mount the worker’s `$LIGHTDUBBER_STATE_DIR/seed` directory at `configs/seed-inbox` in the LightDubber service.
+
 ### Dubbing API on eight L40S GPUs
 
 Each worker runs the full video pipeline in order. TokenHub translates the dialogue, local Qwen3-TTS clones the speakers’ voices, and LightX2V TBDub renders lip sync. Update the two repositories, install the environments and download the model bundle before starting the service. [L40S deployment skill](.agents/skills/deploy-lightdubber-l40s/SKILL.md)

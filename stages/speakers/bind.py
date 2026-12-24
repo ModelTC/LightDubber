@@ -101,7 +101,8 @@ def speech_turns(audio):
             text = words_text(group)
             result.append({"start": group[0]["start"], "end": group[-1]["end"], "text": text,
                            "speaker_id": primary, "speaker_ids": speakers, "words": deepcopy(group),
-                           "source_asr_text": segment["text"], "source_language": segment.get("source_language"),
+                           "source_asr_text": segment.get("source_asr_text", segment["text"]),
+                           "source_language": segment.get("source_language"),
                            "asr_confidence": segment.get("asr_confidence", {}),
                            "untimed_words": deepcopy([word for word in words if word not in timed])})
     return result

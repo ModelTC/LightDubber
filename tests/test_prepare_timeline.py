@@ -38,3 +38,22 @@ class PrepareTimelineTest(unittest.TestCase):
                 self.assertGreater(max(pcm[3200:6400]), 1000)
                 self.assertEqual(max(abs(value) for value in pcm[11200:14400]), 0)
                 self.assertGreater(max(pcm[18000:]), 1000)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_standalone_retains_later_original_audio_for_speaker_detection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source.mp4", root / "target.wav"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=s=32x32:r=25:d=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                            "-af", "volume=enable='lt(t,1)':volume=0", "-c:v", "libx264", str(source)], check=True)
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=220:duration=0.8", str(target)], check=True)
+            result = run_stage(video=source, work_dir=root / "work", video_only=True,
+                               target_audio=target, include_source_audio=True)
+            self.assertEqual(int(result["working"]["streams"][0]["nb_frames"]), 20)
+            with wave.open(result["analysis_audio"]) as audio:
+                pcm = array("h", audio.readframes(audio.getnframes()))
+                self.assertEqual(len(pcm), 32000)
+                self.assertFalse(any(pcm[:12800]))
+                self.assertGreater(max(pcm[20000:]), 1000)

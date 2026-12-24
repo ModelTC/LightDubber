@@ -9,7 +9,7 @@ from runtime.languages import SOURCE_LANGUAGES
 from stages.recognition.mixed_language import _script
 
 SAMPLE_RATE = 16000
-ASR_POLICY = "full_audio_qwen_alignment_v15"
+ASR_POLICY = "full_audio_qwen_alignment_v16"
 WORD_GAP_SECONDS = .7
 WINDOW_SECONDS = 25
 OVERLAP_SECONDS = 2
@@ -173,11 +173,19 @@ def sentence_segments(words, transcript):
         groups[-1]["words"].append(word)
         groups[-1]["closed"] = bool(TERMINAL_PUNCTUATION.search(word["word"]))
     segments = []
+    sentence = []
     for group in groups:
         items = group["words"]
         start, end = items[0]["start"], items[-1]["end"]
         segments.append({"start": start, "end": end, "text": "".join(row["word"] for row in items).strip(),
                          "words": items, "asr_confidence": {"backend": "qwen3", "confidence_available": False}})
+        sentence.append(segments[-1])
+        if group["closed"] or group is groups[-1]:
+            if len(sentence) > 1:
+                source_asr_text = "".join(word["word"] for part in sentence for word in part["words"]).strip()
+                for part in sentence:
+                    part["source_asr_text"] = source_asr_text
+            sentence.clear()
     return segments
 
 
@@ -306,6 +314,7 @@ def label_words(asr, diarization):
                 assigned_totals[speaker] = assigned_totals.get(speaker, 0.0) + scores[speaker]
             words.append(word)
         output.append({"start": segment["start"], "end": segment["end"], "text": segment["text"],
+                       "source_asr_text": segment.get("source_asr_text", segment["text"]),
                        "speaker_id": max(assigned_totals, key=assigned_totals.get) if assigned_totals else None,
                        "speaker_ids": sorted(assigned_totals, key=assigned_totals.get, reverse=True),
                        "asr_confidence": segment.get("asr_confidence", {}), "words": words})

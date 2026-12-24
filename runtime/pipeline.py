@@ -15,6 +15,7 @@ from runtime.utils import read_json, write_json
 from stages.lipsync import STANDALONE_VISUAL_WINDOW_POLICY, VISUAL_WINDOW_POLICY
 from stages.postprocess import COMPOSITION_POLICY
 from stages.recognition.model import ASR_POLICY
+from stages.recognition.boundaries import SOURCE_TIMING_POLICY
 from stages.recognition.mixed_language import foreign_dialogue_languages
 from stages.speakers.bind import VISUAL_BINDING_POLICY, speaker_turn_merge_policy
 
@@ -57,7 +58,8 @@ def configure(args, resident):
         config["execution_mode"] = "resident_gpu_v1"
     mouth_policy = STANDALONE_VISUAL_WINDOW_POLICY if mode == "lipsync" else VISUAL_WINDOW_POLICY
     config.update(composition_policy=COMPOSITION_POLICY, mouth_planning_policy=mouth_policy,
-                  visual_binding_policy=VISUAL_BINDING_POLICY, asr_recognition_policy=ASR_POLICY)
+                  visual_binding_policy=VISUAL_BINDING_POLICY, asr_recognition_policy=ASR_POLICY,
+                  source_timing_policy=SOURCE_TIMING_POLICY)
     return config
 
 
@@ -80,14 +82,16 @@ class Pipeline:
         self.job = Job(args, self.config, execute)
         self.inputs, self.paths = self.job.inputs, self.job.paths
         self.state = self.job.state
+        self.seed = getattr(args, "studio_speech", False) and (self.paths.root.parent / ".seed").is_dir()
         self.merge_policy = self.config.get("speaker_turn_merge_policy") if self.config.get("merge_speaker_turns") else None
         self.state["stage_order"] = [] if self.inputs.analysis_plan else [
             "prepare", "audio_nemotron3", "vision", "identity", "fusion"]
         if not self.inputs.source_audio_manifest:
             self.state["stage_order"].append("source_separation")
         if not self.inputs.dialogue:
-            self.state["stage_order"].append("speech")
-        self.state["stage_order"].append("audio_mix")
+            self.state["stage_order"] += ["source_timing", "speech"]
+        if not self.seed:
+            self.state["stage_order"].append("audio_mix")
         if self.config.get("sync_lips", True):
             self.state["stage_order"] += ["target", "rois", "render"]
         self.state["stage_order"].append("compose")
@@ -229,7 +233,11 @@ class Pipeline:
     def speak(self, source_plan, separated, language):
         c, p = self.config, self.paths
         dialogue = self.inputs.dialogue or p.dialogue
-        if not self.inputs.dialogue:
+        if self.seed:
+            self.stage("speech", "audio", "stages.speech.seed", dialogue,
+                       plan=source_plan, output_dir=p.root, source_language=language,
+                       target_language=c["target_language"])
+        elif not self.inputs.dialogue:
             backend_keys = ("translation_url", "translation_model", "translation_backend", "translation_api_key_env",
                             "translation_options",
                             "tts_backend", "tts_model", "tts_python", "tts_url", "tts_api_key_env", "tts_voice",
@@ -244,18 +252,19 @@ class Pipeline:
         rows = read_json(dialogue)["utterances"]
         incomplete = [row["id"] for row in rows if row.get("human_speech")
                       and row.get("requires_translation", True) and row["status"] != "translated"]
-        if incomplete:
+        if incomplete and not self.seed:
             raise RuntimeError(f"Dialogue translation incomplete; refusing an untranslated soundtrack: {incomplete}")
         return dialogue, rows
 
     def render(self, source_plan, manifest, dialogue, rows, duration):
         c, p = self.config, self.paths
-        self.stage("audio_mix", "audio", "stages.postprocess.audio", p.audio_mix,
-                   source_manifest=manifest, dialogue=dialogue, duration=duration, output_dir=p.audio)
-        required = {row["id"] for row in rows if row.get("human_speech") and row.get("requires_translation", True)}
-        accepted = set(read_json(p.audio_mix)["metadata"]["accepted_replacement_ids"])
-        if required - accepted:
-            raise RuntimeError(f"Mix did not replace every dialogue: {sorted(required - accepted)}")
+        if not self.seed:
+            self.stage("audio_mix", "audio", "stages.postprocess.audio", p.audio_mix,
+                       source_manifest=manifest, dialogue=dialogue, duration=duration, output_dir=p.audio)
+            required = {row["id"] for row in rows if row.get("human_speech") and row.get("requires_translation", True)}
+            accepted = set(read_json(p.audio_mix)["metadata"]["accepted_replacement_ids"])
+            if required - accepted:
+                raise RuntimeError(f"Mix did not replace every dialogue: {sorted(required - accepted)}")
         if not c.get("sync_lips", True):
             source = read_json(source_plan)
             timeline = {key: source[key] for key in ("source_video", "fps", "frames")}
@@ -279,7 +288,7 @@ class Pipeline:
     def compose(self):
         c, p = self.config, self.paths
         self.stage("compose", "video", "stages.postprocess.run", p.compose,
-                   plan=p.native_plan, manifest=p.render_manifest, output=p.final,
+                   plan=p.native_plan, manifest=p.render_manifest, output=p.final, original_video=self.inputs.source, output_mode=c["output_mode"],
                    comparison=p.comparison if c["comparison"] and not getattr(self.args, "keep_final_only", False) else None)
         if c["output_mode"] == "lipsync":
             plan = read_json(p.native_plan)
@@ -318,16 +327,20 @@ class Pipeline:
                        diar_model=c["diar_model"], output=diarization)
             turns = read_json(diarization)
             if turns["source"] and turns["target"]:
-                scored_vision, identity = p.root / "speaker_vision.json", p.identity
+                scored_vision = p.root / "speaker_vision.json"
                 self.stage("speaker_vision", "vision", "stages.speakers.run", scored_vision, gpu=True,
                            audio=source_audio, loconet_model=c["loconet_model"], output=scored_vision, **vision_options)
-                self.stage("identity", "identity", "stages.speakers.identity", identity,
-                           video=p.working_video, vision=scored_vision, model_dir=c["identity_model"], output=identity)
+        if len(vision["tracks"]) > 1:
+            identity = p.identity
+            self.stage("identity", "identity", "stages.speakers.identity", identity,
+                       video=p.working_video, vision=scored_vision, model_dir=c["identity_model"], output=identity)
         skipped = set()
+        if scored_vision == p.vision:
+            skipped.add("speaker_vision")
         if diarization is None:
             skipped.add("speaker_diarization")
         if identity is None:
-            skipped.update(("speaker_vision", "identity"))
+            skipped.add("identity")
         if skipped:
             self.state["stage_order"] = [stage for stage in self.state["stage_order"] if stage not in skipped]
             self.save_state()
@@ -344,6 +357,12 @@ class Pipeline:
         source_plan = self.inputs.analysis_plan or self.paths.plan
         duration = plan["frames"] / plan["fps"]
         manifest, separated = self.separate(source_plan, duration)
+        if not self.inputs.dialogue:
+            self.stage("source_timing", "audio", "stages.recognition.boundaries", self.paths.timed_plan, gpu=True,
+                       plan=source_plan, speech_source=separated["source_speech_path"],
+                       source_mix=separated["source_mix_path"], asr_model=self.config["asr_model"],
+                       align_model=self.config["alignment_model"], source_language=language, output=self.paths.timed_plan)
+            source_plan = self.paths.timed_plan
         dialogue, rows = self.speak(source_plan, separated, language)
         self.render(source_plan, manifest, dialogue, rows, duration)
         return True

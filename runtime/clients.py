@@ -200,10 +200,10 @@ def studio_clone_clip(audio):
 class LightX2VSpeechSynthesizer:
     """LightX2V Studio voice cloning and WAV synthesis with Fish Audio S2 Pro."""
 
-    def __init__(self, url, api_key_env):
+    def __init__(self, url, api_key_env, *, task_scoped=False):
         self.url = url.rstrip("/")
-        self.session = api_session(api_key_env, use_environment=True)
-        if not self.session.headers.get("Authorization"):
+        self.session = api_session(None if task_scoped else api_key_env, use_environment=True)
+        if not task_scoped and not self.session.headers.get("Authorization"):
             self.session.close()
             raise ValueError(f"Set {api_key_env} to a LightX2V Studio API key")
 

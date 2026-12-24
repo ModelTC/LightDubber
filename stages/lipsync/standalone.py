@@ -115,6 +115,26 @@ def speaker_windows(vision, identity, target_labels, target_to_person):
                 yield f"{person}_{shot['id']}", *window, person
 
 
+def first_visible_person(vision, identity):
+    """Choose a stable solo entrance before any ambiguous introduction."""
+    track_to_person = identity["track_to_person"]
+    if len(people := set(track_to_person.values())) == 1:
+        return next(iter(people))
+
+    minimum = vision.get("settings", {}).get("min_track_frames", 10)
+    visible = [set() for _ in range(vision["frames"])]
+    for track in vision["tracks"]:
+        if len(track["frames"]) >= minimum:
+            for frame in track["frames"]:
+                visible[frame].add(track_to_person[track["id"]])
+    for people, group in groupby(visible):
+        if len(people) > 1:
+            return None
+        if people and sum(1 for _ in group) >= minimum:
+            return next(iter(people))
+    return None
+
+
 def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarization=None):
     vision, output = read_json(vision), Path(output)
     frames, fps = vision["frames"], vision["fps"]
@@ -131,35 +151,31 @@ def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarizat
     drives = output.parent / "drives"
     drives.mkdir(exist_ok=True)
     binding = None
-    if identity is not None:
-        identity = read_json(identity)
-        turns = read_json(diarization)
-        target_labels, target_to_person, binding = bind_replacement(vision, identity, turns)
-        windows = speaker_windows(vision, identity, target_labels, target_to_person)
+    turns = read_json(diarization) if diarization is not None else {"source": [], "target": []}
+    identity = read_json(identity) if identity is not None else None
+    if identity is not None and turns["source"]:
+        if turns["target"]:
+            target_labels, target_to_person, binding = bind_replacement(vision, identity, turns)
+            windows = speaker_windows(vision, identity, target_labels, target_to_person)
+            speech = np.zeros(frames, dtype=bool)
+            for turn in turns["target"]:
+                speech[turn_frames(turn, frames, fps)] = True
+        else:
+            windows = ()
+            binding = {"unmatched_target_speakers": []}
+            speech = active_frames(mono)
         binding["mode"] = "timeline_speaker_binding"
-        speech = np.zeros(frames, dtype=bool)
-        for turn in turns["target"]:
-            speech[turn_frames(turn, frames, fps)] = True
     else:
         speech = active_frames(mono)
-        # Without source speaking evidence, never take a lone detection from a
-        # known multi-face shot as a license to animate that face.
-        blocked_shots = set()
-        visible = {}
-        min_track_frames = vision.get("settings", {}).get("min_track_frames", 10)
-        for track in vision["tracks"]:
-            if len(track["frames"]) < min_track_frames:
-                continue
-            for frame in track["frames"]:
-                previous = visible.setdefault(frame, track["id"])
-                if previous != track["id"]:
-                    blocked_shots.add(track.get("shot_id"))
-        eligible_vision = {**vision, "tracks": [track for track in vision["tracks"]
-                                               if track.get("shot_id") not in blocked_shots]}
-        windows = ((None, *window, None) for window in visible_windows(eligible_vision, speech, landmarker))
-        if blocked_shots:
-            binding = {"mode": "speaker_selection_required", "unmatched_target_speakers": [],
-                       "ambiguous_shots": sorted(str(shot) for shot in blocked_shots)}
+        if identity is None:
+            windows = ((None, *window, None) for window in visible_windows(vision, speech, landmarker))
+        elif (person := first_visible_person(vision, identity)) is not None:
+            labels = ["replacement" if voiced else None for voiced in speech]
+            windows = speaker_windows(vision, identity, labels, {"replacement": person})
+            binding = {"mode": "first_visible_person", "person_id": person, "unmatched_target_speakers": []}
+        else:
+            windows = ()
+            binding = {"mode": "speaker_selection_required", "unmatched_target_speakers": []}
     covered = np.zeros(frames, dtype=bool)
     jobs = []
     for track, start, end, records, intervals, person in windows:
@@ -179,7 +195,7 @@ def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarizat
             covered[round(interval["start"] * fps):round(interval["end"] * fps)] = True
         job["drive_audio_path"] = str(path)
         jobs.append(job)
-    plan = {"source_video": vision["video_path"], "target_audio_path": str(soundtrack),
+    plan = {"output_mode": "lipsync", "source_video": vision["video_path"], "target_audio_path": str(soundtrack),
             "fps": fps, "frames": frames, "jobs": jobs}
     if binding is not None:
         binding["skipped_speech_frames"] = int(np.sum(np.asarray(speech) & ~covered))

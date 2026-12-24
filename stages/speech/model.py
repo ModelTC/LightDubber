@@ -36,8 +36,12 @@ def dialogue_context(record, conversation):
                      if item["speaker_id"] == record["speaker_id"]), None)
     if previous is not None and previous not in neighbors:
         neighbors = [previous, *neighbors]
-    return "\n".join(f"{item['id']} ({item['speaker_id']}): {item['text'][:160]}"
-                     for item in neighbors if item["id"] != record["id"])
+    lines = [f"{item['id']} ({item['speaker_id']}): {item['text'][:160]}"
+             for item in neighbors if item["id"] != record["id"]]
+    original_sentence = record.get("source_asr_text", "")
+    if original_sentence and original_sentence != record["text"] and record["text"] in original_sentence:
+        lines.insert(0, f"Original ASR sentence (context only): {original_sentence[:320]}")
+    return "\n".join(lines)
 
 
 def validate_qwen_assets(model_dir):
@@ -214,7 +218,8 @@ class LightX2VSpeechModel:
         grant = marker.read_text() if marker and marker.is_file() else None
         if request.get("studio_speech") and not grant:
             raise RuntimeError("Studio dubbing authorization is unavailable")
-        client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
+        client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"],
+                                          task_scoped=bool(grant))
         speaker_ids = {}
         try:
             for row in pending:
