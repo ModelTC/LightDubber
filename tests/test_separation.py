@@ -1,6 +1,9 @@
 """Regression coverage for the stage-owned SAM audio processor and imports."""
 
+import fcntl
+import os
 import subprocess
+import tempfile
 import sys
 import unittest
 from types import SimpleNamespace
@@ -10,6 +13,7 @@ import numpy as np
 
 import torch
 
+from runtime import models
 from stages.separation.model import SAMSession
 from stages.separation.models.sam_audio.processor import SAMAudioProcessor
 
@@ -28,6 +32,27 @@ from stages.separation.models.sam_audio import SAMAudio, SAMAudioProcessor
 """
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_separation_restores_asr_and_releases_renderer(self):
+        moves = []
+
+        def module(name):
+            return SimpleNamespace(to=lambda device, **kw: moves.append((name, device)))
+
+        asr = SimpleNamespace(model=SimpleNamespace(audio_tower=module("encoder")))
+        loaded = {("qwen3_asr",): (asr, None), ("qwen3_aligner",): (module("aligner"), None)}
+        sam = SimpleNamespace(transformer=module("sam"))
+        with tempfile.NamedTemporaryFile() as lock, patch.dict(os.environ, DUB_VRAM_LOCK=lock.name), \
+                patch.object(models, "_models", loaded), patch.object(torch.cuda, "synchronize"), \
+                patch.object(torch.cuda, "empty_cache"):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                with models.sam_device(sam, "cuda:0"):
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    raise RuntimeError("failed")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(moves, [("encoder", "cpu"), ("aligner", "cpu"), ("sam", "cuda:0"),
+                                 ("sam", "cpu"), ("encoder", "cuda:0"), ("aligner", "cuda:0")])
 
     def test_stereo_and_dual_mono_windows_keep_their_seeds_and_channels(self):
         batches = []

@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
-from runtime.models import get, is_enabled
+from runtime.models import get, is_enabled, sam_device
 from stages.checkpoints import is_packed
 from stages.postprocess.utils import SAMPLE_RATE
 
@@ -55,12 +55,15 @@ def load_sam(model_dir, text_encoder_dir, device):
                 for layer in model.transformer.layers:
                     layer.compile(dynamic=True)
             seconds = float(os.environ.get("LIGHTDUBBER_SAM_WARMUP_SECONDS", "0"))
+            if seconds <= 0 and os.getenv("DUB_VRAM_LOCK"):
+                model.transformer.cpu()
+                torch.cuda.empty_cache()
             if seconds > 0:
                 started = time.perf_counter()
                 size = stream_batch_size(device)
                 batch = processor(audios=[torch.zeros(1, round(seconds * SAMPLE_RATE))] * size,
                                   descriptions=["speech"] * size, anchors=[[("+", 0.0, seconds)]] * size).to(device)
-                with torch.random.fork_rng(devices=[torch.device(device)]), torch.inference_mode():
+                with sam_device(model, device), torch.random.fork_rng(devices=[torch.device(device)]), torch.inference_mode():
                     model.separate(batch)
                 torch.cuda.synchronize(device)
                 print(f"SAM {seconds:g}s warmup took {time.perf_counter() - started:.2f}s", flush=True)
@@ -80,7 +83,8 @@ class SAMSession:
             raise ValueError("SAM checkpoint must use the 48 kHz source timeline")
 
     def separate(self, audio, description, seed, anchors=None):
-        return self.separate_many([(audio, seed, anchors)], description)[0]
+        with sam_device(self.model, self.device):
+            return self.separate_many([(audio, seed, anchors)], description)[0]
 
     def separate_many(self, requests, description):
         torch = self.torch

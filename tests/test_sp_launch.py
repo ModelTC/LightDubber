@@ -71,9 +71,10 @@ class GpuLaunchTests(unittest.TestCase):
                                    LIGHTX2V_BASE_URL="https://studio.example.test")
                 if backend == "lightx2v":
                     environment["TTS_PYTHON"] = str(root / "no-local-tts")
+                flags = ["--low-vram"] if backend == "lightx2v" else []
                 group = ids.split(",")
                 data_root = root / "gpu-workers"
-                with patch.dict(os.environ, environment), patch.object(sys, "argv", ["serve_gpu", option, ids, "--tts-backend", backend]), \
+                with patch.dict(os.environ, environment), patch.object(sys, "argv", ["serve_gpu", option, ids, "--tts-backend", backend, *flags]), \
                         patch.object(serve_gpu, "check_ports"), patch.object(serve_gpu, "Services") as services, \
                         patch.object(serve_gpu, "start_models") as renderer:
                     def assert_group_locked():
@@ -90,6 +91,9 @@ class GpuLaunchTests(unittest.TestCase):
 
                 env = services.return_value.start.call_args.kwargs["env"]
                 self.assertEqual((env["DUB_GPUS"], env["DUB_JOBS_PER_GPU"]), (group[0], "1"))
+                lock = services.call_args.args[1].get("DUB_VRAM_LOCK")
+                expected = Path(env["DUB_CONFIG"]).with_name("vram.lock")
+                self.assertEqual(lock, str(expected) if flags else None)
                 settings = json.loads(Path(env["DUB_CONFIG"]).read_text())
                 self.assertEqual(settings["tts_backend"], backend)
                 self.assertNotIn("LIGHTX2V_API_KEY", settings)

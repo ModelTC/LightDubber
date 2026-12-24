@@ -164,6 +164,14 @@ To run the one-click web UI and Studio side by side, use the last command and se
 
 <a id="operations"></a>
 
+### Single-GPU low-memory mode
+
+With the credentials and model paths configured above, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v --low-vram` for external translation and speech. Use a matching LightX2V checkout with chunked TBDub decoding.
+
+The audio encoder and forced aligner move to host memory during source separation. The ASR decoder stays on the GPU. Separation and lip rendering take turns, and the VAE retains temporal state across chunks. Omit the flag for the original behavior.
+
+For independently launched services, set `DUB_VRAM_LOCK` to the same absolute file path in both processes. Both must be able to lock that file exclusively. Use a different file per GPU. This mode is incompatible with sequence parallelism. Allow additional memory for local TTS.
+
 ## Multiple GPUs, public access, and shutdown
 
 - **Video workers.** In the classic UI, `DUB_GPUS=2,3` creates a two-GPU shared model pool with four video task slots. Waiting for translation or lip-sync does not hold a model slot. Studio retains per-workflow GPU allocation.
