@@ -80,10 +80,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN audio_upload_id TEXT")
             if "sync_lips" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN sync_lips INTEGER NOT NULL DEFAULT 1")
-            if "studio_speech" not in columns:
-                db.execute("ALTER TABLE jobs ADD COLUMN studio_speech INTEGER NOT NULL DEFAULT 0")
-                for marker in (self.settings.data_dir / "jobs").glob("*/.studio-speech"):
-                    db.execute("UPDATE jobs SET studio_speech=1 WHERE id=?", (marker.parent.name,))
+            if "dubbing_input" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN dubbing_input TEXT")
             if "delivery" not in columns:
                 # NULL retains the existing job's artifacts. Compact jobs start with an empty summary.
                 db.execute("ALTER TABLE jobs ADD COLUMN delivery TEXT")
@@ -142,14 +140,17 @@ class Store:
     def original_name(filename):
         return "original" + Path(filename).suffix.lower()
 
+    def release_inputs(self, job_id):
+        remove_owned_path(self.output(job_id).parent / "dubbing-input")
+
     def release_files(self, job_id):
         """Reclaim a terminal compact job. Its database summary is committed before any unlink."""
         row = self.job(job_id)
         if row["status"] not in ("succeeded", "failed", "canceled"):
             return
         output = self.output(job_id)
-        if row["studio_speech"]:
-            (output.parent / ".studio-speech").unlink(missing_ok=True)
+        if row["dubbing_input"]:
+            self.release_inputs(job_id)
         if row["delivery"] is None or row["upload_status"] == "released":
             return
         succeeded = row["status"] == "succeeded"
@@ -194,11 +195,11 @@ class Store:
 
     def recover_cleanup(self):
         # Retained jobs keep their output but release task credentials on every terminal path.
-        for marker in (self.settings.data_dir / "jobs").glob("*/.studio-speech"):
+        for marker in (self.settings.data_dir / "jobs").glob("*/dubbing-input"):
             with self.connection() as db:
                 row = db.execute("SELECT status FROM jobs WHERE id=?", (marker.parent.name,)).fetchone()
                 if row is None or row["status"] in ("succeeded", "failed", "canceled"):
-                    marker.unlink(missing_ok=True)
+                    remove_owned_path(marker)
         with self.connection() as db:
             rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "
                               "WHERE j.delivery IS NOT NULL AND j.status IN ('succeeded','failed','canceled') "

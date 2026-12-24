@@ -5,10 +5,10 @@
 | 我要做什么 | 启动模式 | 浏览器地址 |
 | --- | --- | --- |
 | 上传视频，用本地模型自动翻译、配音 | [本地一键网页](#local) | `http://127.0.0.1:18320/` |
-| 上传视频，调用 TokenHub 翻译、LightX2V Studio 克隆音色和配音 | [API 一键网页](#api) | `http://127.0.0.1:18320/` |
+| 上传视频，调用 TokenHub 翻译、LightX2V API 克隆音色和配音 | [API 一键网页](#api) | `http://127.0.0.1:18320/` |
 | 查看中间结果，手动改台词、时间和人脸，再局部重跑 | [Studio 节点画布](#studio) | `http://127.0.0.1:18321/studio` |
 
-本地和 API 模式使用同一个一键网页。Studio 指 LightDubber 的节点编辑器，可选择任一种模型配置。LightX2V Studio 是提供 Fish S2 Pro 克隆和语音合成的云服务。
+本地和 API 模式使用同一个一键网页。Studio 指 LightDubber 的节点编辑器，可选择任一种模型配置。LightX2V API 是提供 Fish S2 Pro 克隆和语音合成的云服务。
 
 <a id="setup"></a>
 
@@ -105,7 +105,7 @@ export TRANSLATION_MODEL="deepseek-v4-1-flash-261017/huoshan_L/huoshan"
 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 ```
 
-在终端提示时分别输入 `TOKENHUB_API_KEY` 和 `LIGHTX2V_API_KEY`，输入时无回显。在非交互式部署中，通过服务进程的环境注入这两个变量。TokenHub 接收原文和翻译上下文，LightX2V Studio 接收说话人的参考音频和译文。说话人分析、对白分离、口型计算和混音留在本机。服务就绪后打开 `http://127.0.0.1:18320/`。
+在终端提示时分别输入 `TOKENHUB_API_KEY` 和 `LIGHTX2V_API_KEY`，输入时无回显。在非交互式部署中，通过服务进程的环境注入这两个变量。TokenHub 接收原文和翻译上下文，LightX2V API 接收说话人的参考音频和译文。说话人分析、对白分离、口型计算和混音留在本机。服务就绪后打开 `http://127.0.0.1:18320/`。
 
 启动前须设置 `TRANSLATION_MODEL`。示例为带渠道后缀的模型 ID，请换成你的 TokenHub 账号有权使用的完整名称。下列命令会实际翻译一句话，验证密钥与模型。
 
@@ -145,7 +145,7 @@ DUB_GPUS=2 bash scripts/serve.sh api --config "$PWD/config.local.json"
 | 要使用的模型 | 启动命令 |
 | --- | --- |
 | 本地 LightLLM、Qwen3-TTS 和 TBDub | `TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio` |
-| TokenHub、LightX2V Studio 和本地 TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
+| TokenHub、LightX2V API 和本地 TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
 | 复用正在运行的模型服务，例如本地一键网页启动的服务 | `DUB_GPUS=3 bash scripts/serve.sh studio --config "$DUB_RUN_ROOT/local/latest/config.json"` |
 
 同机同时开启一键网页和画布时，使用最后一种方式，并为画布选择空闲的任务 GPU。复用 API 服务时，配置文件改为 `"$DUB_RUN_ROOT/api/latest/config.json"`，并在画布进程的环境中设置配置所引用的凭据。保持提供模型服务的进程运行。一键网页通过 `--config` 复用服务时，LightLLM/vLLM 加 Qwen3-TTS 选 `local`，云端翻译和配音选 `api`。Studio 也能复用混合配置，例如 API 翻译加本地 Qwen3-TTS。画布进入后可先选择「绑定人物与台词」并点击「运行至此」，检查人物和台词，再运行下游。[画布使用与人工校正](studio.md)

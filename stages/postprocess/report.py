@@ -64,8 +64,9 @@ def report(run):
                     "timing_fallback", "silence_padding_seconds", "duration_attempts", "selected_version", "selected_take"):
             if key in row:
                 rows[-1][key] = row[key]
-    if "seed_cues" in dialogue:
-        cues = [(c["start"], c["end"], c["text"], []) for c in dialogue["seed_cues"]]
+    external = dialogue.get("subtitle_cues", dialogue.get("seed_cues"))  # Older saved timelines.
+    if external is not None:
+        cues = [(c["start"], c["end"], c["text"], []) for c in external]
     subtitle_track = write_subtitles(run / "translated.srt", cues)
     delivered = {"translated", "preserved_target_language"}
     (run / "source.txt").write_text("\n".join(f"{row['id']}: {row['source_text']}" for row in rows) + "\n")

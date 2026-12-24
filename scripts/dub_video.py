@@ -61,7 +61,7 @@ def choose_worker(reservation=None, timeout=14400):
             time.sleep(min(2, remaining))
 
 
-def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None):
+def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None, dubbing_input=None):
     if output_mode not in ("dubbing", "lipsync"):
         raise ValueError(f"Unknown output mode {output_mode!r}")
     source, output = Path(source), Path(output)
@@ -145,12 +145,11 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                 if request_id:
                     submission["request_id"] = request_id
                 persist(submission=submission)
-            grant = os.getenv("STUDIO_DUB_SPEECH_GRANT") if output_mode == "dubbing" else None
             headers = {}
-            if grant:
-                submission = {**submission, "studio_speech": True}
-                headers["X-Studio-Dub-Grant"] = grant
-            job = request("POST", "/api/jobs", json=submission, headers=headers).json()
+            if dubbing_input:
+                submission = {**submission, "dubbing_input": dubbing_input}
+                headers["Authorization"] = "Bearer " + os.environ["LIGHTDUBBER_JOB_TOKEN"]
+            job = request("POST", "/api/jobs", json=submission, headers=headers, allow_redirects=False).json()
             persist(job_id=job["id"])
         print(f"{url}  job {job['id']}", flush=True)
         if api:
@@ -198,6 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--target-language", help="Target language code, e.g. en or ja")
     parser.add_argument("--output-mode", choices=("dubbing", "lipsync"), default="dubbing")
     parser.add_argument("--no-sync-lips", action="store_false", dest="sync_lips")
+    parser.add_argument("--dubbing-input", choices=("speech", "soundtrack"), help="Input supplied by the configured server adapter")
     parser.add_argument("--target-audio", type=Path)
     parser.add_argument("--source-language", default="auto")
     parser.add_argument("--output", required=True, type=Path)

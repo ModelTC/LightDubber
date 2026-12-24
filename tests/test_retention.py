@@ -35,7 +35,7 @@ class RetentionTests(unittest.TestCase):
         self.original = self.root / "case.mov"
         self.original.write_bytes(b"original-user-video")
 
-    def submit(self, *, studio_request=None):
+    def submit(self, *, external_request=None):
         upload = self.client.post("/api/uploads", json={"filename": self.original.name,
                                                         "size": self.original.stat().st_size})
         self.assertEqual(upload.status_code, 201, upload.text)
@@ -45,22 +45,29 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(body.status_code, 200, body.text)
         with patch("web.server.probe_video", return_value=3.5):
             job = {"upload_id": upload_id, "target_language": "en"}
-            headers = {}
-            if studio_request:
-                job.update(studio_speech=True, request_id=studio_request)
-                headers["X-Studio-Dub-Grant"] = "x" * 101
-            response = self.client.post("/api/jobs", json=job, headers=headers)
+            if external_request:
+                job.update(dubbing_input="speech", request_id=external_request)
+            response = self.client.post("/api/jobs", json=job)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
-    def test_restart_retains_active_speech_grant_and_releases_all_terminal_grants(self):
+    def test_restart_retains_only_active_dubbing_inputs(self):
+        def prepare(config, body, headers, source, inputs):
+            (inputs / "fixture").write_text("active")
+        with patch("web.server.load_config", return_value={"tts_backend": "lightx2v", "dubbing_adapter": "fixture"}), \
+                patch("web.server.import_module", return_value=SimpleNamespace(prepare=prepare)), \
+                patch("web.server.service_profile", return_value={"id": "modern", "models": [], "available": True}):
+            app = create_app(self.settings, start_worker=False)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.client.headers["X-CSRF-Token"] = self.client.get("/api/bootstrap").json()["csrf_token"]
         for terminal in ("succeeded", "failed", "canceled"):
             with self.subTest(terminal=terminal):
-                job_id = self.submit(studio_request=terminal)
-                marker = self.store.output(job_id).parent / ".studio-speech"
+                job_id = self.submit(external_request=terminal)
+                marker = self.store.output(job_id).parent / "dubbing-input" / "fixture"
                 recovered = Store(self.settings)
                 recovered.recover_cleanup()
-                self.assertEqual(marker.read_text(), "x" * 101)
+                self.assertEqual(marker.read_text(), "active")
                 with recovered.connection(write=True) as db:
                     # Retained jobs keep their diagnostics across restart.
                     db.execute("UPDATE jobs SET status=?,delivery=NULL WHERE id=?", (terminal, job_id))

@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from importlib import import_module
 import json
 import math
 import os
@@ -177,7 +178,12 @@ def write_api_audio(content, output):
 
 
 class LightX2VSpeechModel:
-    """Use inline references for Studio jobs and cached speaker IDs for standalone jobs."""
+    """Clone each reference once and reuse its speaker ID."""
+
+    locales = {
+        "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
+        "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT", "yue": "zh-HK",
+    }
 
     def __init__(self, config):
         self.name = config.tts_model
@@ -208,28 +214,14 @@ class LightX2VSpeechModel:
             return
         cache_dir = Path(request["voice_clone_cache_dir"])
         cache_dir.mkdir(parents=True, exist_ok=True)
-        reference_locales = {
-            "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
-            "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT", "yue": "zh-HK",
-        }
-        target_language = reference_locales.get(request["language"], request["language"])
-        job = next((parent for parent in cache_dir.resolve().parents if parent.parent.name == "jobs"), None)
-        marker = job / ".studio-speech" if job else None
-        grant = marker.read_text() if marker and marker.is_file() else None
-        if request.get("studio_speech") and not grant:
-            raise RuntimeError("Studio dubbing authorization is unavailable")
-        client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"],
-                                          task_scoped=bool(grant))
+        target_language = self.locales.get(request["language"], request["language"])
+        client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
         speaker_ids = {}
         try:
             for row in pending:
                 reference = Path(row["reference"])
                 text = row.get("reference_text", "")
-                if grant:
-                    audio = client.dub(grant, reference, text, row["text"], target_language)
-                    write_api_audio(audio, Path(row["path"]))
-                    continue
-                locale = reference_locales[row.get("reference_language") or request["source_language"]]
+                locale = self.locales[row.get("reference_language") or request["source_language"]]
                 key = (reference, text, locale)
                 if key not in speaker_ids:
                     speaker_ids[key] = self.clone_voice(client, cache_dir, *key)
@@ -240,6 +232,8 @@ class LightX2VSpeechModel:
 
 
 def create_speech_model(config):
+    if getattr(config, "dubbing_adapter", ""):
+        return import_module(config.dubbing_adapter).SpeechModel(config)
     backends = {"qwen3tts": QwenSpeechModel, "openai_compatible": APISpeechModel, "lightx2v": LightX2VSpeechModel}
     return backends[config.tts_backend](config)
 

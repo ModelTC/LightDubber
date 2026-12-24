@@ -59,7 +59,7 @@ class SpeechRequest:
     translation_api_key_env: str = "LIGHTDUBBER_LLM_API_KEY"
     translation_options: dict = field(default_factory=dict)
     tts_backend: str = "qwen3tts"
-    studio_speech: bool = False
+    dubbing_adapter: str = ""
     tts_url: str = ""
     tts_api_key_env: str = "LIGHTDUBBER_TTS_API_KEY"
     tts_voice: str = "alloy"
@@ -518,7 +518,7 @@ def synthesize(records, references, config, output, attempt=0, *, voice_clone_ca
         batch = {"model": backend.name, "device": config.device,
                  "language": config.target_language, "rows": rows}
         if config.tts_backend == "lightx2v":
-            batch.update(source_language=config.source_language, studio_speech=getattr(config, "studio_speech", False),
+            batch.update(source_language=config.source_language,
                          voice_clone_cache_dir=str(voice_clone_cache_dir or output / "voice_clones"))
         elif config.tts_backend == "qwen3tts":
             batch = qwen_resume_request(request, batch)
@@ -1120,14 +1120,14 @@ def run_stage(*, plan, speech_source, output_dir, source_language, target_langua
               duration_mode="fixed", translation_backend="lightllm",
               translation_api_key_env="LIGHTDUBBER_LLM_API_KEY", translation_options=None, tts_backend="qwen3tts",
               tts_url="", tts_api_key_env="LIGHTDUBBER_TTS_API_KEY", tts_voice="alloy",
-              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model="", studio_speech=False):
+              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model="", dubbing_adapter=""):
     request = SpeechRequest(
         plan=plan, speech_source=speech_source, output_dir=output_dir,
         source_language=source_language, target_language=target_language,
         translation_url=translation_url, translation_model=translation_model, tts_model=tts_model,
         device=device, seed=seed, duration_mode=duration_mode,
         translation_backend=translation_backend, translation_api_key_env=translation_api_key_env,
-        translation_options=translation_options or {}, studio_speech=studio_speech,
+        translation_options=translation_options or {}, dubbing_adapter=dubbing_adapter,
         tts_backend=tts_backend, tts_url=tts_url, tts_api_key_env=tts_api_key_env,
         tts_voice=tts_voice, tts_python=tts_python, qwen_x_vector_only_mode=qwen_x_vector_only_mode,
         alignment_model=alignment_model,

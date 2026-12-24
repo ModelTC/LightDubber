@@ -26,6 +26,8 @@ if __name__ == "__main__":
     parser.add_argument("--output-mode", choices=("dubbing", "lipsync"), default="dubbing")
     parser.add_argument("--no-sync-lips", action="store_false", dest="sync_lips", help="只译制音轨，保留原始画面")
     parser.add_argument("--target-audio", help="对口型模式下使用的完整目标音轨")
+    parser.add_argument("--soundtrack", help="已混音的目标音轨 WAV，与 --subtitles 一起使用")
+    parser.add_argument("--subtitles", help="对应音轨的 UTF-8 JSONL 字幕，每行含 start、end（秒）和 text")
     parser.add_argument("--duration-mode", choices=("fixed",), default="fixed",
                         help="保留原视频时间线（默认）")
     run(parser.parse_args())

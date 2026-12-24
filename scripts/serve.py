@@ -18,7 +18,7 @@ from scripts.configure import ROOT, configure
 from scripts.services import Services, check_ports, exclusive_data
 
 TOKENHUB = "https://tokenhub.sensetime.com/v1"
-STUDIO_API = "https://x2v.light-ai.top"
+LIGHTX2V_API = "https://x2v.light-ai.top"
 
 
 def arguments():
@@ -31,7 +31,7 @@ def arguments():
     local = "Local translation uses TRANSLATION_GPU. Override DUB_PYTHON, TTS_PYTHON, LIGHTLLM_PYTHON and TBDUB_PYTHON for existing environments."
     api = "Set TRANSLATION_MODEL, TOKENHUB_API_KEY and LIGHTX2V_API_KEY for API translation and voice cloning."
     for mode, description, settings in (("local", "Local translation and voice cloning", local),
-                                        ("api", "TokenHub translation and Studio voice cloning", api),
+                                        ("api", "TokenHub translation and LightX2V voice cloning", api),
                                         ("studio", "Editable node canvas at /studio", f"{local} {api}")):
         command = modes.add_parser(mode, help=description, description=description, epilog=f"{common} {settings}")
         source = command.add_mutually_exclusive_group()
@@ -80,11 +80,11 @@ def replicas():
 
 def api_settings(*, translation_model=None):
     url = os.getenv("TRANSLATION_URL", TOKENHUB)
-    voice_url = os.getenv("STUDIO_URL", STUDIO_API)
-    studio = urlsplit(voice_url)
-    studio_loopback = studio.scheme == "http" and studio.hostname in ("127.0.0.1", "::1")
-    if urlsplit(url).scheme != "https" or (studio.scheme != "https" and not studio_loopback):
-        raise ValueError("Remote API credentials require HTTPS; Studio HTTP is allowed only on loopback")
+    voice_url = os.getenv("LIGHTX2V_BASE_URL") or os.getenv("STUDIO_URL", LIGHTX2V_API)
+    voice = urlsplit(voice_url)
+    voice_loopback = voice.scheme == "http" and voice.hostname in ("127.0.0.1", "::1")
+    if urlsplit(url).scheme != "https" or (voice.scheme != "https" and not voice_loopback):
+        raise ValueError("Remote API credentials require HTTPS; LightX2V HTTP is allowed only on loopback")
     return dict(translation_backend="openai_compatible", translation_url=url,
                 translation_model=translation_model or os.environ["TRANSLATION_MODEL"],
                 translation_api_key_env="TOKENHUB_API_KEY", tts_backend="lightx2v",
@@ -94,7 +94,7 @@ def api_settings(*, translation_model=None):
 def service_environment(config):
     env = dict(os.environ)
     direct = {"localhost", "127.0.0.1", "::1"}
-    providers = {urlsplit(TOKENHUB).hostname, urlsplit(STUDIO_API).hostname}
+    providers = {urlsplit(TOKENHUB).hostname, urlsplit(LIGHTX2V_API).hostname}
     hosts = {urlsplit(config.get(name, "")).hostname for name in ("translation_url", "tts_url")}
     bypass = dict.fromkeys(item for name in ("no_proxy", "NO_PROXY")
                            for item in env.get(name, "").split(",") if item)

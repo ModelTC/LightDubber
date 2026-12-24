@@ -100,8 +100,8 @@ export DUB_GPUS=0,1,2,3,4,5,6,7
 bash scripts/serve_gpus.sh
 ```
 
-**使用 Studio 音色克隆。** 在私有服务环境中设置 `LIGHTX2V_API_KEY`，
-需要切换 Studio 实例时设置 HTTPS 的 `STUDIO_URL`。客户端通过 Studio 为各角色创建音色，
+**使用云端音色克隆。** 在私有服务环境中设置 `LIGHTX2V_API_KEY`，
+自定义服务地址时设置 HTTPS 的 `LIGHTX2V_BASE_URL`。客户端通过 LightX2V API 为各角色创建音色，
 再使用目标语言生成译音。识别、分人、对白分离和 TBDub 仍在本地运行。
 此模式无需 `.venv-tts` 和本地 Qwen3-TTS 权重。
 

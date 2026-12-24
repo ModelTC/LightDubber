@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
+from importlib import import_module
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -51,7 +52,7 @@ class JobInput(BaseModel):
     target_language: str | None = Field(default=None, description="See /api/bootstrap target_languages.dubbing for this service")
     output_mode: str = Field(default="dubbing", pattern=r"^(dubbing|lipsync)$")
     sync_lips: bool = True
-    studio_speech: bool = False
+    dubbing_input: str | None = Field(default=None, pattern="^(speech|soundtrack)$")
     request_id: str | None = Field(default=None, min_length=1, max_length=128)
     profile: str = Field(default="modern", pattern=r"^modern$")
     duration_mode: str = Field(default="fixed", pattern=r"^fixed$")
@@ -270,7 +271,7 @@ class Worker:
                     return
                 if row["delivery"] is not None and process is not None:
                     (self.store.output(job_id).parent / ".cancel").touch()
-        (self.store.output(job_id).parent / ".studio-speech").unlink(missing_ok=True)
+        self.store.release_inputs(job_id)
         if row["delivery"] is not None:
             if process is None:
                 self.store.release_files(job_id)
@@ -313,7 +314,7 @@ class Worker:
         if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_bytes:
             raise RuntimeError("Insufficient disk space to start a queued job")
         request = {"type": "run", "id": job_id, "source": str(self.store.upload_path(row["upload_id"])),
-                   "studio_speech": bool(row["studio_speech"]), "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
+                   "dubbing_input": row["dubbing_input"], "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
                    "output": str(self.store.output(job_id)), "source_language": row["source_language"],
                    "target_language": row["target_language"], "output_mode": row["output_mode"], "sync_lips": bool(row["sync_lips"]), "resume": True, "gpu": row["assigned_gpu"]}
         if row["audio_upload_id"]:
@@ -426,6 +427,7 @@ def create_app(settings=None, start_worker=True):
     probe_slots = threading.BoundedSemaphore(len(settings.gpus))
 
     config = load_config(settings.config)
+    adapter = import_module(config["dubbing_adapter"]) if config.get("dubbing_adapter") else None
     targets = target_languages(config["tts_backend"])
     profile = service_profile(config)
 
@@ -503,10 +505,11 @@ def create_app(settings=None, start_worker=True):
             raise HTTPException(422, "当前配音后端不支持该目标语种，请查询 /api/bootstrap")
         elif body.audio_upload_id or body.source_language == body.target_language:
             raise HTTPException(422, "译制需要不同的目标语种")
-        grant = request.headers.get("X-Studio-Dub-Grant", "")
-        seed = body.studio_speech and grant.startswith("seed:")
-        if body.studio_speech and (lipsync or len(grant.removeprefix("seed:")) != 101 or not body.request_id):
-            raise HTTPException(422, "Invalid Studio dubbing request")
+        if body.dubbing_input:
+            if not adapter or lipsync or not body.request_id:
+                raise HTTPException(422, "External dubbing input unavailable")
+        elif adapter and not lipsync:
+            raise HTTPException(403, "Missing dubbing input")
         if not profile["available"]:
             raise HTTPException(503, profile["reason"])
         upload_ids = [body.upload_id, body.audio_upload_id] if lipsync else [body.upload_id]
@@ -550,24 +553,17 @@ def create_app(settings=None, start_worker=True):
                 return previous
             check_uploads(db)
             store.capacity(db, owner)
-            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery,sync_lips,studio_speech) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery,sync_lips,dubbing_input) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (job_id, owner, body.upload_id, body.audio_upload_id, body.source_language, body.target_language or "",
-                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None, int(body.sync_lips), int(body.studio_speech)))
-            if body.studio_speech:
-                directory = store.output(job_id).parent
-                directory.mkdir(mode=0o700, exist_ok=True)
-                if seed:
-                    inbox = Path(__file__).resolve().parents[1] / "configs/seed-inbox"
-                    bundle = inbox / hashlib.sha256(grant.encode()).hexdigest()
-                    if read_json(bundle / "ready.json").get("language") != body.target_language:
-                        raise HTTPException(422, "Seed dubbing artifact missing or mismatched")
-                    target = directory / ".seed"
-                    target.mkdir(mode=0o700, exist_ok=True)
-                    for name in ("seed.wav", "subtitles.jsonl"):
-                        shutil.copyfile(bundle / name, target / name)
-                marker = directory / ".studio-speech"
-                with open(os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as handle:
-                    handle.write(grant)
+                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None, int(body.sync_lips), body.dubbing_input))
+            if body.dubbing_input:
+                inputs = store.output(job_id).parent / "dubbing-input"
+                inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
+                try:
+                    adapter.prepare(config, body, request.headers, store.upload_path(body.upload_id), inputs)
+                except Exception:
+                    store.release_inputs(job_id)
+                    raise
             db.executemany("UPDATE uploads SET status='submitted' WHERE id=?", [(value,) for value in upload_ids])
         worker.wakeup.set()
         return public_job(store.job(job_id, owner))

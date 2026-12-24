@@ -5,10 +5,10 @@
 | What you want to do | Mode | Browser address |
 | --- | --- | --- |
 | Upload a video and dub it with local models | [Local web service](#local) | `http://127.0.0.1:18320/` |
-| Translate with TokenHub and clone voices with LightX2V Studio | [API-backed web service](#api) | `http://127.0.0.1:18320/` |
+| Translate with TokenHub and clone voices with LightX2V API | [API-backed web service](#api) | `http://127.0.0.1:18320/` |
 | Inspect intermediate results, correct a face, line, or timestamp, and rerun downstream nodes | [Studio node editor](#studio) | `http://127.0.0.1:18321/studio` |
 
-The local and API modes use the same upload and results page. LightDubber Studio is the project's node editor and supports either model setup. LightX2V Studio is the hosted Fish S2 Pro voice cloning and synthesis service.
+The local and API modes use the same upload and results page. LightDubber Studio is the project's node editor and supports either model setup. LightX2V API is the hosted Fish S2 Pro voice cloning and synthesis service.
 
 <a id="setup"></a>
 
@@ -105,7 +105,7 @@ export TRANSLATION_MODEL="deepseek-v4-1-flash-261017/huoshan_L/huoshan"
 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 ```
 
-Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the hidden prompts. For unattended launches, supply these variables in the server environment. TokenHub receives dialogue and translation context. LightX2V Studio receives speaker reference audio and translated lines. Speaker analysis, dialogue separation, lip-sync, and mixing run on the server. Once the workers are ready, open `http://127.0.0.1:18320/`.
+Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the hidden prompts. For unattended launches, supply these variables in the server environment. TokenHub receives dialogue and translation context. LightX2V API receives speaker reference audio and translated lines. Speaker analysis, dialogue separation, lip-sync, and mixing run on the server. Once the workers are ready, open `http://127.0.0.1:18320/`.
 
 Set `TRANSLATION_MODEL` to a full model ID available to your TokenHub account. The value above illustrates a routed model name. The following command checks the key and model with one real translation.
 
@@ -157,7 +157,7 @@ Choose one command. Studio has its own queue and workflow data. For API mode, se
 | Model setup | Command |
 | --- | --- |
 | Start local LightLLM, Qwen3-TTS, and TBDub | `TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio` |
-| Use TokenHub and LightX2V Studio with local TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
+| Use TokenHub and LightX2V API with local TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
 | Attach to running services, for example those started for the local web service | `DUB_GPUS=3 bash scripts/serve.sh studio --config "$DUB_RUN_ROOT/local/latest/config.json"` |
 
 To run the one-click web UI and Studio side by side, use the last command and select a free GPU for Studio's workflow worker. To reuse an API deployment, use `"$DUB_RUN_ROOT/api/latest/config.json"` and set the credentials named by that config in Studio's environment. Keep the process that owns the model services running. For a one-click page attached with `--config`, choose `local` for LightLLM/vLLM with Qwen3-TTS, or `api` for hosted translation and speech. Studio accepts mixed backends too, such as API translation with local Qwen3-TTS. In the editor, run through the speaker-binding node to review the faces and lines before rendering the rest. [Studio editor guide (Chinese)](studio.md)
