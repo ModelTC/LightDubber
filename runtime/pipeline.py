@@ -36,6 +36,12 @@ def configure(args, resident):
     config["output_mode"] = mode
     if (mode == "lipsync") != bool(getattr(args, "target_audio", None)):
         raise ValueError("Supply --target-audio only for --output-mode lipsync")
+    if getattr(args, "dubbing_input", None) and not config.get("dubbing_adapter"):
+        raise ValueError("Missing configured dubbing adapter")
+    audio, subtitles = getattr(args, "soundtrack", None), getattr(args, "subtitles", None)
+    if audio or subtitles:
+        if mode != "dubbing" or not (audio and subtitles) or getattr(args, "dialogue", None):
+            raise ValueError("Supply a mixed soundtrack and timed subtitles together for dubbing")
     if mode == "dubbing" and config.get("target_language") not in target_languages(config["tts_backend"]):
         raise ValueError("Specify a supported target language")
     source = config["source_language"]
@@ -82,7 +88,7 @@ class Pipeline:
         self.job = Job(args, self.config, execute)
         self.inputs, self.paths = self.job.inputs, self.job.paths
         self.state = self.job.state
-        self.seed = getattr(args, "studio_speech", False) and (self.paths.root.parent / ".seed").is_dir()
+        self.soundtrack = getattr(args, "soundtrack", None)
         self.merge_policy = self.config.get("speaker_turn_merge_policy") if self.config.get("merge_speaker_turns") else None
         self.state["stage_order"] = [] if self.inputs.analysis_plan else [
             "prepare", "audio_nemotron3", "vision", "identity", "fusion"]
@@ -90,7 +96,7 @@ class Pipeline:
             self.state["stage_order"].append("source_separation")
         if not self.inputs.dialogue:
             self.state["stage_order"] += ["source_timing", "speech"]
-        if not self.seed:
+        if not self.soundtrack:
             self.state["stage_order"].append("audio_mix")
         if self.config.get("sync_lips", True):
             self.state["stage_order"] += ["target", "rois", "render"]
@@ -233,8 +239,9 @@ class Pipeline:
     def speak(self, source_plan, separated, language):
         c, p = self.config, self.paths
         dialogue = self.inputs.dialogue or p.dialogue
-        if self.seed:
-            self.stage("speech", "audio", "stages.speech.seed", dialogue,
+        if self.soundtrack:
+            self.stage("speech", "audio", "stages.speech.soundtrack", dialogue,
+                       audio=self.soundtrack, subtitles=self.args.subtitles,
                        plan=source_plan, output_dir=p.root, source_language=language,
                        target_language=c["target_language"])
         elif not self.inputs.dialogue:
@@ -243,7 +250,7 @@ class Pipeline:
                             "tts_backend", "tts_model", "tts_python", "tts_url", "tts_api_key_env", "tts_voice",
                             "qwen_x_vector_only_mode", "alignment_model")
             self.stage("speech", "speech", "stages.speech.run", dialogue, gpu=c["tts_backend"] == "qwen3tts",
-                       studio_speech=getattr(self.args, "studio_speech", False),
+                       dubbing_adapter=c.get("dubbing_adapter", ""),
                        plan=source_plan, speech_source=separated["source_speech_path"], output_dir=p.speech,
                        source_language=language, target_language=c["target_language"],
                        **{key: c[key] for key in backend_keys if key in c})
@@ -252,13 +259,13 @@ class Pipeline:
         rows = read_json(dialogue)["utterances"]
         incomplete = [row["id"] for row in rows if row.get("human_speech")
                       and row.get("requires_translation", True) and row["status"] != "translated"]
-        if incomplete and not self.seed:
+        if incomplete and not self.soundtrack:
             raise RuntimeError(f"Dialogue translation incomplete; refusing an untranslated soundtrack: {incomplete}")
         return dialogue, rows
 
     def render(self, source_plan, manifest, dialogue, rows, duration):
         c, p = self.config, self.paths
-        if not self.seed:
+        if not self.soundtrack:
             self.stage("audio_mix", "audio", "stages.postprocess.audio", p.audio_mix,
                        source_manifest=manifest, dialogue=dialogue, duration=duration, output_dir=p.audio)
             required = {row["id"] for row in rows if row.get("human_speech") and row.get("requires_translation", True)}

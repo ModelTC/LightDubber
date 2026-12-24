@@ -44,7 +44,7 @@ From interviews and dialogue scenes to single-speaker presentations, LightDubber
 | **Multiple speakers** | Associate dialogue with on-screen characters using voice, face identity, and visual speaking cues. |
 | **Across shot changes** | Match recurring faces across shots and plan lip-sync edits within each shot's boundaries. |
 | **Contextual translation** | Translate each speaker’s lines using the surrounding dialogue and earlier turns. |
-| **Voice cloning & lip sync** | Clone each speaker's voice with local Qwen3-TTS or Fish Audio S2 Pro through LightX2V Studio, then drive the matched face with the dubbed speech. |
+| **Voice cloning & lip sync** | Clone each speaker's voice with local Qwen3-TTS or Fish Audio S2 Pro through LightX2V API, then drive the matched face with the dubbed speech. |
 | **Duration-aware dialogue** | Write concise translations, measure synthesized speech, and use available pauses to fit the original timeline. |
 | **Background ambience** | Separate dialogue from background audio, then remix the new voices with the source music and ambient sound. |
 | **Local models or APIs** | Choose local inference or translation/TTS APIs independently, and replace individual models without rewriting the workflow. |
@@ -108,7 +108,7 @@ https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e
 
 Local and API models share timing and retry rules. Each line can use up to three translation versions and three measured TTS takes per version. The pipeline accepts the first take that meets the timing target. If the remaining take is too long, it speeds it up to fit. If it is too short, the remaining interval stays silent.
 
-LightX2V Studio reuses the same cloned voice across a speaker's lines. OpenAI-compatible TTS uses a configured preset voice. Dialogue without a reliable visible face is dubbed without a mouth edit.
+LightX2V API reuses the same cloned voice across a speaker's lines. OpenAI-compatible TTS uses a configured preset voice. Dialogue without a reliable visible face is dubbed without a mouth edit.
 
 </details>
 
@@ -125,23 +125,18 @@ cd LightDubber
 | Choose a service | Launch command | Open in your browser |
 | --- | --- | --- |
 | Automatic dubbing with local LightLLM and Qwen3-TTS | `bash scripts/serve.sh local` | `http://127.0.0.1:18320/` |
-| Automatic dubbing with TokenHub translation and LightX2V Studio voice cloning | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
+| Automatic dubbing with TokenHub translation and LightX2V API voice cloning | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
 | LightDubber Studio to edit timestamps, scripts, voices, and face assignments on a node canvas | `bash scripts/serve.sh studio` | `http://127.0.0.1:18321/studio` |
 
 The launcher starts the local model services required by the selected mode. For API mode, set your TokenHub model ID before launch and enter the keys at the prompt. [API setup](docs/installation.md#api)
 
 The Studio editor uses local models by default and accepts `--backend api` for hosted translation and speech. Add `--public` to share the web UI. [GPU allocation, service logs, and shutdown](docs/installation.md#operations) · [Studio editor guide (Chinese)](docs/studio.md)
 
-### Video translation in LightX2V Studio
+### Voice cloning and external soundtracks
 
-Go to **Create → Video Generation → Video Translation**, upload a video, select a model and target language, and choose whether to sync lips.
+Set `LIGHTX2V_API_KEY` to clone voices and synthesize speech via the LightX2V API. Configure translation separately. The [API quick start](docs/installation.md#api) uses TokenHub for translation.
 
-- **LightDubber** translates dialogue line by line, clones voices, and mixes the original background back in. Choose it when ambient sound matters.
-- **Seed Audio 1.5** (`SeedAudioDub`) uses Volcengine Ark to generate a dubbed soundtrack and subtitles. It favors conversational phrasing and aims to retain the original voice and tone. Background sounds may be quieter.
-
-With lip sync enabled, both models use LightDubber to match speakers to faces and TBDub to animate the matched lips. Segments without a reliable face match receive audio only.
-
-**Seed setup** requires the LightX2V Studio backend. Enable `dub / SeedAudioDub` in the Studio pipeline and worker configurations. Set `ARK_API_KEY` (or `VOLCENGINE_LLM_API_KEY`) and the S3-compatible storage configuration `DATA_URL` on the worker. Mount the worker’s `$LIGHTDUBBER_STATE_DIR/seed` directory at `configs/seed-inbox` in the LightDubber service.
+If you already have a complete mix, add `--soundtrack mix.wav --subtitles lines.jsonl` to a `main.py` dubbing command. Each UTF-8 line contains one cue such as `{"start":0.2,"end":1.4,"text":"Hello"}`. Times are in seconds. The mix must match the video duration within 150 ms. LightDubber uses the supplied audio directly and can still sync lips.
 
 ### Dubbing API on eight L40S GPUs
 

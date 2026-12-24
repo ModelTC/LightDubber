@@ -41,14 +41,14 @@ class GpuLaunchTests(unittest.TestCase):
         self.assertEqual(launch.returncode, 2)
         self.assertIn("2, 4 or 8 GPUs", launch.stderr)
 
-    def test_studio_http_requires_a_loopback_address(self):
+    def test_lightx2v_http_requires_a_loopback_address(self):
         with patch.dict(os.environ, {"TRANSLATION_URL": "https://translation.example.test/v1",
-                                     "STUDIO_URL": "http://127.0.0.1:8081"}):
+                                     "LIGHTX2V_BASE_URL": "http://127.0.0.1:8081"}):
             settings = serve.api_settings(translation_model="test")
             self.assertEqual(settings["tts_url"], "http://127.0.0.1:8081")
         with patch.dict(os.environ, {"TRANSLATION_URL": "https://translation.example.test/v1",
-                                     "STUDIO_URL": "http://studio.example.test:8081"}):
-            with self.assertRaisesRegex(ValueError, "Studio HTTP is allowed only on loopback"):
+                                     "LIGHTX2V_BASE_URL": "http://studio.example.test:8081"}):
+            with self.assertRaisesRegex(ValueError, "LightX2V HTTP is allowed only on loopback"):
                 serve.api_settings(translation_model="test")
 
     def test_worker_and_renderer_device_assignment(self):
@@ -68,7 +68,7 @@ class GpuLaunchTests(unittest.TestCase):
                 environment = dict(DUB_RUN_ROOT=tmp, DUB_FP8_DIR=tmp, DUB_PYTHON=sys.executable,
                                    TTS_PYTHON=sys.executable, TOKENHUB_API_KEY="test", DUB_PORT_BASE="18320",
                                    TBDUB_PORT_BASE="18441", LIGHTX2V_API_KEY="test-studio",
-                                   STUDIO_URL="https://studio.example.test")
+                                   LIGHTX2V_BASE_URL="https://studio.example.test")
                 if backend == "lightx2v":
                     environment["TTS_PYTHON"] = str(root / "no-local-tts")
                 group = ids.split(",")

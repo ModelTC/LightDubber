@@ -1,0 +1,53 @@
+import json
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+from stages.speech.soundtrack import bind_cues, run_stage
+
+
+class SoundtrackBindingTest(unittest.TestCase):
+    def test_split_and_offscreen(self):
+        rows = [dict(start=0, end=2, person_id="p1", human_speech=True),
+                dict(start=2, end=3, person_id=None, human_speech=True)]
+        a, b = bind_cues(rows, [dict(start=i, end=i+1, text=str(i)) for i in range(3)], 3)
+        self.assertEqual((a["person_id"], a["target_text"], a["audio_only"]), ("p1", "01", False))
+        self.assertTrue(b["audio_only"])
+
+    def test_shared_cue_cannot_drive_two_faces(self):
+        rows = [dict(start=0, end=2, person_id=p, human_speech=True) for p in ("a", "b")]
+        result = bind_cues(rows, [dict(start=.5, end=1, text="Hello")], 2)
+        self.assertTrue(all(row["status"] == "unmatched" for row in result))
+
+    def test_existing_mix_and_subtitles_keep_source_timeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "audio").mkdir()
+            plan = root / "plan.json"
+            plan.write_text(json.dumps(dict(frames=25, fps=25, utterances=[
+                dict(id="line", start=0, end=1, speaker_id="A", human_speech=True, person_id="face")])))
+            audio = root / "mix.wav"
+            with wave.open(str(audio), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(32000))
+            subs = root / "subs.jsonl"
+            subs.write_text(json.dumps(dict(start=.2, end=.8, text="hello")))
+            args = dict(plan=plan, output_dir=root, source_language="zh", target_language="en",
+                        audio=audio, subtitles=subs)
+            run_stage(**args)
+            result = json.loads((root / "speech/dialogue.json").read_text())
+            self.assertEqual(result["subtitle_cues"][0]["start"], .2)
+            self.assertEqual(result["utterances"][0]["person_id"], "face")
+            mix = json.loads((root / "audio/audio_mix.json").read_text())
+            with wave.open(mix["mixed_audio_path"]) as wav:
+                self.assertEqual((wav.getnchannels(), wav.getnframes()), (2, 48000))
+            subs.write_text("")
+            with self.assertRaisesRegex(ValueError, "No translation subtitles"):
+                run_stage(**args)
+            subs.write_text(json.dumps(dict(start=.2, end=2, text="hello")))
+            with self.assertRaisesRegex(ValueError, "Invalid subtitle"):
+                run_stage(**args)
+            plan.write_text(json.dumps(dict(frames=50, fps=25, utterances=[])))
+            with self.assertRaisesRegex(ValueError, "duration mismatch"):
+                run_stage(**args)
