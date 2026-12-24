@@ -53,14 +53,19 @@ def report(run):
                      "reason": "" if translated else rejected.get(row["id"], row.get("reason", "not_accepted"))})
         if translated or already_target:
             interval = row if translated else row.get("source_interval") or row
-            cues.append((interval.get("start"), interval.get("end"), rows[-1]["target_text"]))
+            words = row.get("target_words", []) if translated else row.get("words", [])
+            cues.append((interval.get("start"), interval.get("end"), rows[-1]["target_text"], words))
+            if translated:
+                rows[-1]["target_word_alignment"] = row.get("target_word_alignment", {"status": "unavailable"})
         if row.get("source_parts"):
             rows[-1]["source_utterance_ids"] = [part["id"] for part in row["source_parts"]]
         for key in ("source_language", "source_interval", "speaker_id", "max_tempo", "preferred_max_tempo",
-                    "time_compression", "translation_review",
+                    "time_compression", "translation_review", "raw_source_interval", "source_timing_verification",
                     "timing_fallback", "silence_padding_seconds", "duration_attempts", "selected_version", "selected_take"):
             if key in row:
                 rows[-1][key] = row[key]
+    if "seed_cues" in dialogue:
+        cues = [(c["start"], c["end"], c["text"], []) for c in dialogue["seed_cues"]]
     subtitle_track = write_subtitles(run / "translated.srt", cues)
     delivered = {"translated", "preserved_target_language"}
     (run / "source.txt").write_text("\n".join(f"{row['id']}: {row['source_text']}" for row in rows) + "\n")
@@ -122,7 +127,7 @@ def report(run):
     if dialogue.get("audio_policy") == "complete_dialogue":
         result["delivery_policy"] = "complete_dialogue"
         result["limitations"].append("Estimated background in translated regions may change non-speech sounds or retain faint speech.")
-    for key in ("background_balance", "original_preservation_mode"):
+    for key in ("background_balance", "original_preservation_mode", "dialogue_level_match", "mix_gain"):
         if key in mix:
             result[key] = mix[key]
     if any(row.get("translation_review") == "disabled" for row in rows):

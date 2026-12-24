@@ -121,7 +121,7 @@ def normalize_tracks(vision):
         item = {"id": track["id"], "shot_id": track["shot_id"],
                 "frames": frames[order].tolist(), "bboxes": boxes[order].tolist()}
         for key in ("asd_scores", "confidence"):
-            values = track[key]
+            values = track.get(key, [None] * len(frames)) if key == "asd_scores" else track[key]
             if len(values) != len(frames):
                 raise ValueError(f"Frame/score alignment differs: {track['id']}")
             item[key] = [values[index] for index in order]

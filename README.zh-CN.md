@@ -132,6 +132,17 @@ cd LightDubber
 
 Studio 默认使用本地模型，加 `--backend api` 即可调用云端翻译和配音。需要分享网页时，在命令末尾加 `--public`。[分配 GPU、查看日志与停止服务](docs/installation.zh-CN.md#operations) · [画布操作](docs/studio.md)
 
+### LightX2V Studio 视频翻译
+
+在 **创作 → 视频生成 → 视频翻译** 中上传视频，选择模型、目标语言和是否同步口型。
+
+- **LightDubber** 逐句翻译、克隆音色，再混回原片背景声，适合需要保留环境音的素材。
+- **Seed Audio 1.5**（`SeedAudioDub`）通过火山方舟生成译配音轨和字幕，译文偏口语化，注重保留原声的音色与语气，背景声可能变弱。
+
+开启口型同步后，两者都用 LightDubber 识别说话人、匹配画面中的人物，再由 TBDub 同步口型。无法可靠匹配人脸的片段仅配音。
+
+**接入 Seed**（需配套的 LightX2V Studio 服务）：在 Studio 的任务管线和 Worker 配置中启用 `dub / SeedAudioDub`。为 Worker 设置 `ARK_API_KEY`（或 `VOLCENGINE_LLM_API_KEY`）和 S3 兼容存储配置 `DATA_URL`，将其 `$LIGHTDUBBER_STATE_DIR/seed` 共享挂载到 LightDubber 服务的 `configs/seed-inbox`。
+
 ### 八张 L40S 部署译制 API
 
 每个 worker 按顺序执行完整的视频译制流程。TokenHub 翻译对白，本地 Qwen3-TTS 按角色音色生成译音，LightX2V TBDub 渲染口型。首次部署或更新时，先准备两个仓库、运行环境和共享模型包。[L40S 部署 skill](.agents/skills/deploy-lightdubber-l40s/SKILL.md)

@@ -31,7 +31,7 @@ ARTIFACTS = {"final.mp4", "comparison.mp4", "source.txt", "translated.txt", "tra
 STAGES = {
     "prepare": "准备视频", "vision": "定位人物和说话画面", "identity": "关联人物身份",
     "fusion": "绑定人物与台词", "source_separation": "分离对白和背景音",
-    "speech": "翻译与配音", "audio_mix": "保留背景并混音",
+    "source_timing": "校验对白时间", "speech": "翻译与配音", "audio_mix": "保留背景并混音",
     "target": "准备口型片段", "rois": "准备人物编辑区域", "render": "生成同步口型",
     "compose": "拼接视频", "adaptive_duration": "按配音调整画面时长", "report": "整理结果报告",
     "audio_nemotron3": "识别对白与说话人",
@@ -39,7 +39,7 @@ STAGES = {
     "speaker_vision": "定位原片说话人",
 }
 PROGRESS_STAGES = ["prepare", "vision", "identity", "audio_nemotron3", "fusion", "source_separation",
-                   "speech", "audio_mix", "target", "rois", "render", "compose", "report"]
+                   "source_timing", "speech", "audio_mix", "target", "rois", "render", "compose", "report"]
 STATS = ("translated", "preserved_original", "lip_edited", "partial_lip_edited", "audio_only")
 
 
@@ -504,7 +504,8 @@ def create_app(settings=None, start_worker=True):
         elif body.audio_upload_id or body.source_language == body.target_language:
             raise HTTPException(422, "译制需要不同的目标语种")
         grant = request.headers.get("X-Studio-Dub-Grant", "")
-        if body.studio_speech and (lipsync or len(grant) != 101 or not body.request_id):
+        seed = body.studio_speech and grant.startswith("seed:")
+        if body.studio_speech and (lipsync or len(grant.removeprefix("seed:")) != 101 or not body.request_id):
             raise HTTPException(422, "Invalid Studio dubbing request")
         if not profile["available"]:
             raise HTTPException(503, profile["reason"])
@@ -555,6 +556,15 @@ def create_app(settings=None, start_worker=True):
             if body.studio_speech:
                 directory = store.output(job_id).parent
                 directory.mkdir(mode=0o700, exist_ok=True)
+                if seed:
+                    inbox = Path(__file__).resolve().parents[1] / "configs/seed-inbox"
+                    bundle = inbox / hashlib.sha256(grant.encode()).hexdigest()
+                    if read_json(bundle / "ready.json").get("language") != body.target_language:
+                        raise HTTPException(422, "Seed dubbing artifact missing or mismatched")
+                    target = directory / ".seed"
+                    target.mkdir(mode=0o700, exist_ok=True)
+                    for name in ("seed.wav", "subtitles.jsonl"):
+                        shutil.copyfile(bundle / name, target / name)
                 marker = directory / ".studio-speech"
                 with open(os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as handle:
                     handle.write(grant)

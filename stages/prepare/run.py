@@ -52,11 +52,13 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
         if frame_limit < 1:
             raise ValueError("Standalone lip sync requires at least one frame of overlapping media")
     signature = {"source": str(source), "size": source.stat().st_size,
-                 "mtime_ns": source.stat().st_mtime_ns, "max_side": max_side}
+                 "mtime_ns": source.stat().st_mtime_ns, "max_side": max_side, "working_encoding": "lossless_h264_v1"}
     if video_only:
         signature["video_only"] = True
     if include_source_audio:
         signature["include_source_audio"] = True
+        if video_only:
+            signature["source_audio_extent"] = "original_video"
     analyze_audio = not video_only or (include_source_audio and any(
         item["codec_type"] == "audio" for item in source_info["streams"]))
     if frame_limit is not None:
@@ -81,7 +83,7 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
         filters.append(f"scale={width}:{height}")
     if not prepared.exists():
         temporary = work / "video.partial.mp4"
-        encode = ["-vf", ",".join(filters), "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p"]
+        encode = ["-vf", ",".join(filters), "-c:v", "libx264", "-crf", "0", "-preset", "fast", "-pix_fmt", "yuv420p"]
         command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0"]
         command += ["-an"] if video_only else ["-map", "0:a:0"]
         if frame_limit is not None:
@@ -97,7 +99,8 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
     if analyze_audio and not audio.exists():
         temporary = work / "audio.partial.wav"
         video_stream = next(row for row in working_info["streams"] if row["codec_type"] == "video")
-        video_seconds = int(video_stream["nb_frames"]) / 25
+        video_seconds = (float(track_duration(source_info, stream)) if video_only
+                         else int(video_stream["nb_frames"]) / 25)
         subprocess.run([
             "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:a:0",
             "-vn", "-af", timeline_audio_filter(16000), "-t", str(video_seconds), "-ac", "1", "-c:a", "pcm_s16le", str(temporary),

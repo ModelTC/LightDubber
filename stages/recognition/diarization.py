@@ -20,7 +20,8 @@ def run_stage(*, source_audio, target_audio, duration, diar_model, output, devic
         "-t", str(duration), "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
     ])
     target = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
-    source_turns = diarize_nemotron3(source, duration, model_path=diar_model, device=device)["diarization"]
+    source_turns = diarize_nemotron3(source, len(source) / SAMPLE_RATE,
+                                     model_path=diar_model, device=device)["diarization"]
     target_turns = (diarize_nemotron3(target, duration, model_path=diar_model, device=device)["diarization"]
                     if source_turns and np.any(target) else [])
     write_json(output, {"source": source_turns, "target": target_turns})

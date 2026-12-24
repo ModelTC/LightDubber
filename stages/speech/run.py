@@ -17,8 +17,10 @@ from runtime.utils import file_signature as signature, write_json
 from runtime.clients import Translator
 from runtime.execution import call_function
 
+from stages.speakers.bind import words_text
 from stages.speech.clause_timing import align_clauses, natural_pause_limit, source_clause_anchors, trim_unanchored_pauses
 from stages.speech.model import create_speech_model, qwen_resume_request, synthesis_metadata_path
+from stages.speech.subtitles import align_target_subtitles
 from stages.speech.source_timing import MAX_VOICE_REFERENCE_SECONDS, refine_source_intervals
 from stages.speech.review import review_translations
 from stages.speech.timing import (MAX_TEMPO, NATURAL_DURATION_TOLERANCE, TIMING_POLICY, SourcePauses,
@@ -205,6 +207,42 @@ def _voice_reference_aliases(records, speaker_bindings):
     return aliases
 
 
+def _clip_voice_reference(record, *, cloud_clone, target_seconds):
+    start = record["start"]
+    limit = start + MAX_VOICE_REFERENCE_SECONDS
+    if record["end"] <= limit:
+        return record
+    if not cloud_clone:
+        return {**record, "end": limit}
+
+    # A length-limited reference needs a transcript of exactly the retained audio.
+    words = record.get("words") or []
+    if not words or record.get("untimed_words"):
+        return None
+    if any(word.get("start") is None or word.get("end") is None
+           or not start <= word["start"] < word["end"] <= record["end"]
+           or word.get("alignment_method") == "diarization_estimate" for word in words):
+        return None
+    if any(left["start"] > right["start"] or left["end"] > right["end"]
+           for left, right in zip(words, words[1:])):
+        return None
+
+    transcript = record["text"].strip()
+    preserves_spacing = "".join(word["text"] for word in words).strip() == transcript
+    if not preserves_spacing and words_text(words) != transcript:
+        return None
+
+    for index in range(len(words) - 1, -1, -1):
+        end = words[index]["end"]
+        if end < start + target_seconds:
+            break
+        if end <= limit and (index + 1 == len(words) or end <= words[index + 1]["start"]):
+            retained = words[:index + 1]
+            text = "".join(word["text"] for word in retained).strip() if preserves_spacing else words_text(retained)
+            return {**record, "end": end, "text": text}
+    return None
+
+
 def voice_references(records, waveform, rate, output, speaker_bindings=None, *, cloud_clone=False):
     references = {}
     target_seconds = 5 if cloud_clone else 3
@@ -248,9 +286,10 @@ def voice_references(records, waveform, rate, output, speaker_bindings=None, *, 
                       and not any(other["speaker_id"] != speaker and
                                   min(record["end"], other["end"]) > max(record["start"], other["start"])
                                   for other in records)]
-        candidates = [{**record, "end": min(record["end"], record["start"] + MAX_VOICE_REFERENCE_SECONDS),
-                       "reference_clipped": record["end"] - record["start"] > MAX_VOICE_REFERENCE_SECONDS}
+        candidates = [_clip_voice_reference(record, cloud_clone=cloud_clone, target_seconds=target_seconds)
                       for record in candidates]
+        if cloud_clone:
+            candidates = [record for record in candidates if record is not None and record["text"].strip()]
         language = None
         if cloud_clone and candidates:
             language_seconds = {}
@@ -281,9 +320,6 @@ def voice_references(records, waveform, rate, output, speaker_bindings=None, *, 
         path = output / f"voice_{number:02d}.wav"
         write_voice_reference(path, audio, rate)
         text = " ".join(record["text"] for record in selected)
-        if cloud_clone and any(record["reference_clipped"] for record in selected):
-            # Let Studio transcribe references cut short by the duration limit.
-            text = ""
         references[speaker] = {"path": str(path), "text": text, "duration": len(audio) / rate,
                                "source_intervals": [{"id": record["id"], "start": record["start"], "end": record["end"]}
                                                     for record in selected],
@@ -867,7 +903,7 @@ def assemble(records, references, plan, config, output):
     aligner = None
     model_path = getattr(config, "alignment_model", "")
     from runtime.languages import SOURCE_LANGUAGES
-    if model_path and config.target_language in SOURCE_LANGUAGES and any(row.get("clause_anchors") for row in records):
+    if model_path and config.target_language in SOURCE_LANGUAGES:
         import torch
         from stages.recognition.model import QwenForcedAligner
 
@@ -888,6 +924,9 @@ def assemble(records, references, plan, config, output):
                 tracks[record["speaker_id"]][first:last] += aligned
                 save_record(output, {**record, "status": "translated"})
             utterances.append(row)
+        # Clause placement and tempo changes are complete: subtitle timestamps
+        # must refer to these final WAVs, not the original or pre-retiming audio.
+        align_target_subtitles(utterances, aligner, config.target_language)
     finally:
         if aligner is not None:
             aligner.close()
@@ -992,6 +1031,7 @@ def run_speech(config):
         "source_timing": signature(Path(__file__).with_name("source_timing.py")),
         "dialogue_review": signature(Path(__file__).with_name("review.py")),
         "clause_timing": signature(Path(__file__).with_name("clause_timing.py")),
+        "subtitle_alignment": signature(Path(__file__).with_name("subtitles.py")),
         "alignment_model": config.alignment_model,
     }
     request["backends"].update(

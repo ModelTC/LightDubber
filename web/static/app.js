@@ -8,7 +8,7 @@ const stageGroups = [
   ["prepare"],
   ["vision", "identity", "audio_nemotron3", "fusion"],
   ["source_separation"],
-  ["speech"],
+  ["source_timing", "speech"],
   ["audio_mix", "target", "rois"],
   ["render", "compose", "compose_audio_only"],
   ["adaptive_duration", "report"],

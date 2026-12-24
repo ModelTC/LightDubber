@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import pyloudnorm as pyln
 import soundfile as sf
 
 from stages.postprocess.utils import (
@@ -19,40 +20,32 @@ def mix_components(background, speech, headroom=0.98):
         raise ValueError("Separated background/speech must share a finite sample grid")
     mixed = background.astype(np.float64) + speech.astype(np.float64)
     peak = float(np.max(np.abs(mixed)))
-    gain = min(1.0, headroom / peak) if peak else 1.0
-    return (mixed * gain).astype(np.float32), {"global_gain": gain, "global_gain_db": 20 * math.log10(gain),
-                                              "peak_before_gain": peak, "peak_after_gain": peak * gain,
-                                              "background_gain": 1.0, "speech_gain": 1.0}
-
-
-def balance_background(background, speech, rate=SAMPLE_RATE, margin_db=10.):
-    """Limit loud background under translated dialogue, without boosting residual speech."""
-    from scipy.ndimage import maximum_filter1d, uniform_filter1d
-
-    hop = max(1, round(.05 * rate))
-    samples = len(speech)
-    blocks = math.ceil(samples / hop)
-
-    def levels(audio):
-        padded = np.pad(audio, ((0, blocks * hop - samples), (0, 0)))
-        return np.sqrt(np.mean(padded.reshape(blocks, hop, 2).astype(np.float64) ** 2, axis=(1, 2)))
-
-    voice, bed = levels(speech), levels(background)
-    active = voice > max(1e-5, float(voice.max()) * .12)
-    if not active.any():
-        return background, {"policy": "dialogue_background_ceiling_v1", "min_gain_db": 0.}
-    reference = float(np.median(voice[active]))
-    ceiling = reference * 10 ** (-margin_db / 20)
-    # Bridge brief pauses; look ahead before smoothing to avoid a swell at word starts.
-    support = maximum_filter1d(active.astype(float), size=21, mode="nearest")
-    reduction = np.maximum(0., 20 * np.log10(np.maximum(bed, 1e-10) / ceiling)) * support
-    reduction = uniform_filter1d(maximum_filter1d(reduction, size=9, mode="nearest"),
-                                 size=9, mode="nearest")
-    gain = np.interp(np.arange(samples), (np.arange(blocks) + .5) * hop,
-                     10 ** (-reduction / 20)).astype(np.float32)
-    return background * gain[:, None], {"policy": "dialogue_background_ceiling_v1",
-                                        "margin_db": margin_db, "voice_rms": reference,
-                                        "min_gain_db": -float(reduction.max())}
+    if peak > headroom:
+        # FFmpeg links both channels. Disable makeup gain and compensate the
+        # lookahead delay so the limiter cannot move speech or truncate its tail.
+        process = subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "f64le", "-ar", str(SAMPLE_RATE), "-ac", "2", "-i", "pipe:0",
+            "-af", f"alimiter=limit={headroom:.12g}:attack=5:release=50:level=false:latency=true",
+            "-f", "f32le", "-c:a", "pcm_f32le", "pipe:1",
+        ], input=mixed.astype("<f8").tobytes(), stdout=subprocess.PIPE, check=True)
+        output = np.frombuffer(process.stdout, dtype="<f4").reshape(-1, 2)
+        if output.shape != mixed.shape or not np.isfinite(output).all():
+            raise ValueError("Peak limiting changed the audio sample grid")
+    else:
+        output = mixed.astype(np.float32)
+    before, after = np.max(np.abs(mixed), axis=1), np.max(np.abs(output), axis=1)
+    envelope = np.ones(len(mixed), dtype=np.float64)
+    np.divide(after, before, out=envelope, where=before > 1e-8)
+    reduction = np.maximum(0., -20 * np.log10(np.maximum(envelope, 1e-12)))
+    return output, {"global_gain": 1.0, "global_gain_db": 0.,
+                    "peak_before_gain": peak, "peak_after_gain": float(after.max()),
+                    "background_gain": 1.0, "speech_gain": 1.0,
+                    "peak_control": {"policy": "stereo_linked_lookahead_limiter_v1",
+                                     "sample_peak_ceiling": headroom,
+                                     "attack_ms": 5., "release_ms": 50.,
+                                     "max_reduction_db": float(reduction.max()),
+                                     "limited_samples": int(np.count_nonzero(reduction > 1e-4))}}
 
 
 def sample_interval(interval, samples, rate):
@@ -66,65 +59,99 @@ def overlaps(left, right):
     return max(left[0], right[0]) < min(left[1], right[1])
 
 
-def restore_nonlinguistic_audio(background, original, target, utterances, rate=SAMPLE_RATE,
-                                fade_seconds=.04):
-    """Restore intact non-linguistic events removed with the source speech stem.
+def translated_source_spans(rows, samples, rate):
+    """Use complete word timings to preserve real pauses within long source lines."""
+    spans = []
+    for row in rows:
+        first, last = sample_interval(row["source_interval"], samples, rate)
+        words = row.get("words") or []
+        if not words or row.get("untimed_words") or any(
+            w.get("start") is None or w.get("end") is None
+            or not w["start"] < w["end"] or w.get("alignment_method") == "diarization_estimate"
+            for w in words
+        ):
+            spans.append((first, last))
+            continue
+        boundaries = sorted((round(w["start"] * rate), round(w["end"] * rate)) for w in words)
+        # Retiming may correct sentence edges. Keep both the word anchors and
+        # those corrections on the protected side of the fade.
+        boundaries[0] = (min(first, boundaries[0][0]), boundaries[0][1])
+        boundaries[-1] = (boundaries[-1][0], max(last, boundaries[-1][1]))
+        spans.extend((max(0, start), min(samples, end)) for start, end in boundaries)
+    return spans
 
-    Never reintroduce original audio where translated speech or its source line
-    occurs. The small in-interval fade prevents a hard splice at event edges.
-    """
-    if background.shape != original.shape or background.shape != target.shape:
-        raise ValueError("Original, background and target must share the sample grid")
-    samples = len(original)
-    protected = []
-    for row in utterances:
-        if row.get("human_speech", True):
-            protected.append(sample_interval(row["source_interval"], samples, rate))
-            if row.get("requires_translation") is not False:
-                protected.append(sample_interval(row, samples, rate))
-    mask = np.zeros(samples, dtype=np.float32)
-    restored, skipped = [], []
-    for row in utterances:
-        if row.get("human_speech", True):
+
+def voiced_level(audio, rate):
+    """Estimate dialogue level over active 20 ms blocks, excluding pauses."""
+    hop = max(1, round(.02 * rate))
+    blocks = np.pad(audio, ((0, (-len(audio)) % hop), (0, 0))).reshape(-1, hop, audio.shape[1])
+    levels = np.sqrt(np.mean(blocks.astype(np.float64) ** 2, axis=(1, 2)))
+    active = levels[levels >= max(.0025, .15 * float(levels.max()))]
+    return float(np.sqrt(np.mean(active ** 2))) if active.size else 0.
+
+
+def dialogue_loudness(audio, rate, block_seconds):
+    """Measure gated K-weighted level; short windows are estimates, not standard LUFS."""
+    if not np.isfinite(audio).all():
+        raise ValueError("Dialogue loudness requires finite audio")
+    if not np.any(audio):
+        return None
+    # A short window's seconds-to-samples round trip can exceed its length by
+    # a floating-point epsilon; pyloudnorm checks this boundary strictly.
+    if block_seconds * rate > len(audio):
+        block_seconds = float(np.nextafter(block_seconds, 0.))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        level = float(pyln.Meter(rate, block_size=block_seconds).integrated_loudness(audio.astype(np.float64)))
+    return level if math.isfinite(level) else None
+
+
+def match_translated_dialogue_level(speech, source_speech, rows, rate=SAMPLE_RATE):
+    """Match each translated line's perceived level to the separated source dialogue."""
+    if source_speech is None:
+        return speech, []
+    adjusted = speech.copy()
+    gains = []
+    spans = [sample_interval(row, len(speech), rate) for row in rows]
+    for index, (row, (first, last)) in enumerate(zip(rows, spans)):
+        # The assembled stem cannot attribute a shared sample to one line.
+        if any(overlaps((first, last), other) for j, other in enumerate(spans) if index != j):
             continue
-        try:
-            first, last = sample_interval(row["source_interval"], samples, rate)
-        except (KeyError, ValueError):
-            skipped.append(row["id"])
+        lo, hi = sample_interval(row["source_interval"], len(speech), rate)
+        source_clip, target_clip = source_speech[lo:hi], speech[first:last]
+        block_seconds = min(.4, len(source_clip) / rate, len(target_clip) / rate)
+        reference = dialogue_loudness(source_clip, rate, block_seconds)
+        current = dialogue_loudness(target_clip, rate, block_seconds)
+        if reference is None or current is None:
             continue
-        span = first, last
-        if any(overlaps(span, interval) for interval in protected) or np.any(np.abs(target[first:last]) > 1e-4):
-            skipped.append(row["id"])
-            continue
-        edge = min(round(fade_seconds * rate), (last - first) // 2)
+        requested_db = reference - current
+        volume_db = float(requested_db)
+        adjusted[first:last] *= 10 ** (volume_db / 20)
+        gains.append({"id": row["id"], "gain_db": volume_db, "requested_gain_db": requested_db,
+                      "measurement": "bs1770_integrated" if block_seconds == .4 else "k_weighted_short_window",
+                      "measurement_block_seconds": block_seconds,
+                      "source_loudness_db": reference, "target_loudness_db": current,
+                      "source_active_rms": voiced_level(source_clip, rate),
+                      "target_active_rms": voiced_level(target_clip, rate)})
+    return adjusted, gains
+
+
+def retained_dialogue_weights(rows, samples, rate, fade_seconds):
+    """Crossfade into the original mix only inside explicitly retained dialogue."""
+    weights = np.zeros(samples, dtype=np.float32)
+    fade = max(0, round(fade_seconds * rate))
+    for row in rows:
+        first, last = sample_interval(row["source_interval"], samples, rate)
+        edge = min(fade, (last - first) // 2)
         envelope = np.ones(last - first, dtype=np.float32)
         if edge:
-            ramp = np.sin(np.linspace(0, np.pi / 2, edge + 1))[:-1].astype(np.float32) ** 2
+            ramp = np.sin(np.linspace(0., np.pi / 2, edge, endpoint=False)) ** 2
             envelope[:edge], envelope[-edge:] = ramp, ramp[::-1]
-        mask[first:last] = np.maximum(mask[first:last], envelope)
-        restored.append(row["id"])
-    retained = background + (original - background) * mask[:, None]
-    return retained.astype(np.float32), {"restored_original_ids": restored,
-                                         "skipped_original_ids": skipped,
-                                         "original_restore_fade_seconds": fade_seconds}
+        weights[first:last] = np.maximum(weights[first:last], envelope)
+    return weights
 
 
-def mixed_language_mask(target, preserved, protected, rate, fade_seconds):
-    """Keep the original outside translated source/target windows."""
-    mask = np.ones(len(target), dtype=np.float32)
-    fade = max(0, round(fade_seconds * rate))
-    for first, last in protected:
-        mask[first:last] = 0.
-        left, right = max(0, first - fade), min(len(target), last + fade)
-        if left < first:
-            ramp = np.sin(np.linspace(0., np.pi / 2, first - left, endpoint=False)) ** 2
-            mask[left:first] = np.minimum(mask[left:first], ramp[::-1])
-        if last < right:
-            ramp = np.sin(np.linspace(0., np.pi / 2, right - last, endpoint=False)) ** 2
-            mask[last:right] = np.minimum(mask[last:right], ramp)
-
+def unsafe_retained_dialogue(target, preserved, protected, rate):
     audible_target = np.any(np.abs(target) > 1e-4, axis=1)
-    mask[audible_target] = 0.
     unsafe = []
     for row in preserved:
         try:
@@ -136,9 +163,7 @@ def mixed_language_mask(target, preserved, protected, rate, fade_seconds):
             unsafe.append({"id": row["id"], "reason": "overlaps_translated_dialogue"})
         elif audible_target[first:last].any():
             unsafe.append({"id": row["id"], "reason": "overlaps_target_waveform"})
-        else:
-            mask[first:last] = 1.
-    return mask, unsafe
+    return unsafe
 
 
 def save_mix(source_video, target, background, speech, output, duration, metadata, background_path=None, prepared_mix=None):
@@ -182,7 +207,7 @@ def save_mix(source_video, target, background, speech, output, duration, metadat
 
 
 def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seconds=.04):
-    """Mix translations over the SAM residual and explicitly retained target-language speech."""
+    """Mix translations over the separated background and retain confirmed target-language speech."""
     source = json.loads(Path(source_manifest).read_text())
     dialogue = json.loads(Path(dialogue_path).read_text())
     if dialogue["audio_policy"] != "complete_dialogue":
@@ -196,7 +221,7 @@ def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seco
     request = {"source_manifest": str(Path(source_manifest).resolve()), "source_manifest_sha256": file_hash(source_manifest),
                "dialogue": str(Path(dialogue_path).resolve()), "dialogue_sha256": file_hash(dialogue_path),
                "duration": duration, "fade_seconds": fade_seconds, "audio_policy": "complete_dialogue",
-               "recipe": 7 if preserved else 5}
+               "recipe": 16}
     output, _, completed = resume_output(output_dir, "audio_mix.json", duration, request,
                                          ("preserved_original_48k.wav", "target_speech_48k.wav",
                                           "mixed_48k.wav", "target_speech_16k.wav"))
@@ -220,29 +245,42 @@ def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seco
     speech = read_stereo(target)
     if len(original) != round(duration * SAMPLE_RATE) or retained.shape != original.shape or speech.shape != original.shape:
         raise ValueError("Original, background and translated speech must share the video sample grid")
-    protected = [sample_interval(interval, len(original), SAMPLE_RATE)
-                 for row in translated for interval in (row["source_interval"], row)]
+    protected = translated_source_spans(translated, len(original), SAMPLE_RATE)
+    unsafe = unsafe_retained_dialogue(speech, preserved, protected, SAMPLE_RATE)
+    if unsafe:
+        write_json(output / "incomplete.json", {"status": "incomplete", "audio_policy": "complete_dialogue",
+                                               "stage": "audio_mix", "unsafe_preserved_dialogue": unsafe})
+        ids = ", ".join(row["id"] for row in unsafe)
+        raise RuntimeError(f"Cannot safely preserve original target-language dialogue: {ids}")
     if preserved:
-        mask, unsafe = mixed_language_mask(speech, preserved, protected, SAMPLE_RATE, fade_seconds)
-        if unsafe:
-            write_json(output / "incomplete.json", {"status": "incomplete", "audio_policy": "complete_dialogue",
-                                                   "stage": "audio_mix", "unsafe_preserved_dialogue": unsafe})
-            ids = ", ".join(row["id"] for row in unsafe)
-            raise RuntimeError(f"Cannot safely preserve original target-language dialogue: {ids}")
-    retained, restoration = restore_nonlinguistic_audio(retained, original, speech, utterances,
-                                                        fade_seconds=fade_seconds)
-    if preserved:
-        retained = retained * (1 - mask[:, None]) + original * mask[:, None]
-        balance = {"policy": "keep_mixed_language_background_level", "min_gain_db": 0.}
-    else:
-        retained, balance = balance_background(retained, speech)
-    mixed, gain = mix_components(retained, speech)
+        original_weight = retained_dialogue_weights(preserved, len(original), SAMPLE_RATE, fade_seconds)[:, None]
+        retained = retained * (1 - original_weight) + original * original_weight
+    source_dialogue = read_stereo(source["source_speech_path"]) if source.get("source_speech_path") else None
+    if source_dialogue is not None and source_dialogue.shape != speech.shape:
+        raise ValueError("Source and translated dialogue must share the video sample grid")
+    audible_speech, dialogue_levels = match_translated_dialogue_level(speech, source_dialogue, translated)
+    mixed, gain = mix_components(retained, audible_speech)
+    # Report the delivered dialogue level, including any local peak reduction.
+    nominal_peak = np.max(np.abs(retained.astype(np.float64) + audible_speech), axis=1)
+    envelope = np.ones(len(speech), dtype=np.float64)
+    np.divide(np.max(np.abs(mixed), axis=1), nominal_peak, out=envelope, where=nominal_peak > 1e-8)
+    delivered_speech = audible_speech * np.minimum(envelope, 1.)[:, None]
+    translated_by_id = {row["id"]: row for row in translated}
+    for level in dialogue_levels:
+        row = translated_by_id[level["id"]]
+        first, last = sample_interval(row, len(speech), SAMPLE_RATE)
+        actual = voiced_level(delivered_speech[first:last], SAMPLE_RATE)
+        actual_loudness = dialogue_loudness(delivered_speech[first:last], SAMPLE_RATE,
+                                           level["measurement_block_seconds"])
+        level.update(delivered_active_rms=actual,
+                     delivered_loudness_db=actual_loudness,
+                     delivered_error_db=actual_loudness - level["source_loudness_db"]
+                     if actual_loudness is not None else None)
     retained_path = output / "preserved_original_48k.wav"
     write_audio(retained_path, retained, "FLOAT")
-    background_method = ("original_mix_outside_translations_sam_residual_inside" if preserved
+    background_method = ("sam_residual_with_target_language_original_intervals" if preserved
                          else "sam_predicted_residual_full_timeline")
-    if restoration["restored_original_ids"]:
-        background_method += "_with_nonlinguistic_restoration"
+    matched_ids = {level["id"] for level in dialogue_levels}
     metadata = {"source_manifest": str(Path(source_manifest).resolve()), "dialogue": str(Path(dialogue_path).resolve()),
                 "source_separation": source["metadata"], "source_mix_method": "decoded_original_mix",
                 "source_background_method": background_method, "target_speech_method": "accepted_tts_only_no_target_separation",
@@ -254,17 +292,20 @@ def mix_dialogue(source_manifest, dialogue_path, output_dir, duration, fade_seco
                     if not row.get("human_speech", True) or row.get("requires_translation") is False
                 ],
                 "audio_policy": "complete_dialogue", "audio_complete": True, "mix_gain": gain,
-                "source_mask_fade_seconds": fade_seconds if preserved else 0.,
+                "source_mask_fade_seconds": fade_seconds,
                 "target_speech_gain": gain["global_gain"],
-                "background_balance": balance, **restoration,
+                "mix_gain_scope": "local_peaks_only",
+                "background_balance": {"policy": "keep_separated_background_level", "min_gain_db": 0.},
+                "dialogue_level_match": {"policy": "source_dialogue_loudness_v2", "utterances": dialogue_levels,
+                                         "unmatched_ids": [row["id"] for row in translated
+                                                           if row["id"] not in matched_ids]},
+                "original_preservation_mode": "target_language_intervals_only",
                 "limitations": [
                     "SAM residual may retain faint original speech or alter other sounds.",
-                    "The original mix and separated background are crossfaded at the translated windows." if preserved
-                    else "Loud background is smoothly attenuated below translated dialogue.",
-                    "Non-linguistic events are restored only outside dialogue.",
+                    "Only explicitly retained target-language dialogue is crossfaded into the separated background.",
+                    "Peak limiting can reduce the local mix; sustained overload cannot retain both level and peak ceiling.",
+                    "Short-window K-weighted levels are estimates; overlapping lines are not independently calibrated.",
                     "Recognized dialogue is translated or deliberately retained because it is already in the target language."]}
-    if preserved:
-        metadata["original_preservation_mode"] = "outside_translated_dialogue"
     result = save_mix(source["source_video"], target, retained, speech, output, duration, metadata, retained_path,
                       prepared_mix=(mixed, gain))
     (output / "incomplete.json").unlink(missing_ok=True)

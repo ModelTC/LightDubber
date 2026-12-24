@@ -113,7 +113,11 @@ Set `TRANSLATION_MODEL` to a full model ID available to your TokenHub account. T
 bash scripts/serve.sh api --check-translation
 ```
 
-Standalone lip sync uses the same worker and accepts a video and a complete replacement soundtrack. The result follows the shorter input duration. For multi-person footage, keep the replacement dialogue in the same order and timing as the original. The worker identifies the original speakers and matches replacement voices to face tracks using temporal overlap. It keeps the original picture where the speaker is unclear, out of frame, or overlapping another voice in the mixed track. Single-person footage can use new dialogue directly. Inference runs within a shot in windows of up to 15 seconds, and the finished video uses the replacement soundtrack.
+Standalone lip sync uses the same worker and accepts a video and a complete replacement soundtrack. The result follows the shorter input duration. For multi-person footage, keep the replacement dialogue in the same order and timing as the original. The worker identifies the original speakers and matches replacement voices to face tracks using temporal overlap. It keeps the original picture where the speaker is unclear, out of frame, or overlapping another voice in the mixed track. Single-person footage can use new dialogue directly. If the original has no dialogue, the worker can also lock onto the first stable face that appears alone, follow that person into later multi-person shots, and preserve the original picture when the selected person is absent. An ambiguous opening requires a speaker selection. Inference runs within a shot in windows of up to 15 seconds, and the finished video uses the replacement soundtrack.
+
+Videos with actual lip edits are delivered at 25fps, matching upstream TBDub inference and output; they are not converted back to 30fps. Source frames are time-resampled to the model clock without changing playback speed or native dimensions. Composition reads original decoded pixels and applies only local face changes, rather than using a low-resolution preview. Working H.264 video is lossless. Final video uses upstream CRF 10 / medium / yuv420p, with one video encode followed by stream-copy audio muxing. Existing Lab color matching and spatial feathering remain. Audio-only replacement keeps the source frame rate and stream-copies video when no original frames are discarded. Face inference remains 512×512; regenerated facial detail cannot be lossless.
+
+参考 / Reference: [TBDub output and paste-back](https://github.com/TaoLiveAIGC/TBDub/blob/19e18e4ba8e2a19e6716cb38110ee2de1dae9bb3/video_utils.py#L198-L250).
 
 ```bash
 python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
@@ -226,3 +230,7 @@ Independent translation and duration-rewrite requests run with at most four requ
 S3FD processes four frames per batch and uses compiled NMS with the original top-k and tie ordering. It retains every frame, resolution, confidence thresholds, and quality-95 JPEG persistence. Stage logs record `gpu`, `queue_seconds`, and `execution_seconds`. Startup logs are in `model_scheduler.log`, `worker_slot<slot>.log`, and `resident/gpu<gpu>/` under the service data directory.
 
 Canceling a video skips its queued model calls. An already executing microbatch may finish so cancellation does not kill a model shared with other videos. Service shutdown terminates both orchestrator and model process groups.
+
+## Translated subtitle timing
+
+The existing Qwen forced aligner is reused on final retimed speech after tempo and clause-pause adjustments. Supported target languages export absolute word timestamps in the delivered subtitle track; Studio uses the same word-aware segmentation as avatar captions. No new Fish API or model is required. If the aligner is unavailable or does not support the target language, the result records alignment as unavailable and uses word-safe text segmentation rather than source-language or fabricated word timestamps.

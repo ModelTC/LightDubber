@@ -2,6 +2,8 @@
 
 import math
 import re
+import unicodedata
+from functools import lru_cache
 
 from stages.recognition.mixed_language import _script
 from stages.recognition.utils import SAMPLE_RATE, WORD_GAP_SECONDS, punctuated_words
@@ -197,7 +199,7 @@ def displaced_phrase_candidates(words, turns, duration):
             continue
         support, anchor = max(overlaps, key=lambda item: item[0])
         timed = sum(word["end"] - word["start"] for word in phrase)
-        if support <= 0 or support <= timed / 2:
+        if support < min(TIMESTAMP_STEP, timed / 2):
             continue
         if all(anchor["start"] - TIMESTAMP_STEP <= word["start"]
                and word["end"] <= anchor["end"] + TIMESTAMP_STEP for word in phrase):
@@ -213,7 +215,17 @@ def displaced_phrase_candidates(words, turns, duration):
         end = anchor["end"]
         if last > phrases[position][1]:
             end = max(turn["end"] for turn in turns if anchor["start"] <= turn["start"] < upper)
-        start, end = max(lower, anchor["start"] - 2 * TIMESTAMP_STEP), min(upper, end + 2 * TIMESTAMP_STEP)
+        # A diarization turn can clip a quiet ending. Widen only inside this
+        # sentence and stop before the next competing turn.
+        start = max(lower, anchor["start"] - 4 * TIMESTAMP_STEP)
+        end = min(upper, max(end + 2 * TIMESTAMP_STEP, anchor["start"] + 1.4))
+        for turn in turns:
+            if turn["speaker_id"] == anchor["speaker_id"]:
+                continue
+            if turn["start"] >= anchor["end"]:
+                end = min(end, turn["start"])
+            if turn["end"] <= anchor["start"]:
+                start = max(start, turn["end"])
         speakers = {turn["speaker_id"] for turn in turns
                     if min(end, turn["end"]) - max(start, turn["start"]) > TIMESTAMP_STEP}
         if len(speakers) != 1 or not 2 * TIMESTAMP_STEP <= end - start <= 8:
@@ -236,11 +248,13 @@ def realign_displaced_phrases(words, candidates, clip, language, recognize, alig
         transcript = recognized[key]
         diagnostic = {**candidate, "recognized_text": transcript, "words_before": words[first:last]}
         diagnostics.append(diagnostic)
-        if normalized_speech(transcript) != normalized_speech(text):
+        if not equivalent_transcript(text, transcript, language):
             diagnostic["status"] = "transcript_mismatch"
             continue
         local = read_local_alignment(align, clip, language, text, start, end)
-        if not local or internal_alignment_gap(local) or missing_units(local) > missing_units(words[first:last]):
+        if (not local or internal_alignment_gap(local) or
+                missing_units(local) > missing_units(words[first:last]) or
+                not any(word["end"] > word["start"] for word in local)):
             diagnostic["status"] = "unreliable_local_alignment"
             continue
         local = [{**word, "alignment_repair": f"verified_displacement_{first}",
@@ -253,7 +267,29 @@ def realign_displaced_phrases(words, candidates, clip, language, recognize, alig
 
 
 def normalized_speech(text):
-    return "".join(character for character in text.casefold() if character.isalnum())
+    return "".join(character for character in unicodedata.normalize("NFKC", text).casefold()
+                   if character.isalnum())
+
+
+@lru_cache(maxsize=1)
+def japanese_reading_converter():
+    from pykakasi import kakasi
+
+    return kakasi()
+
+
+def equivalent_transcript(reference, candidate, language):
+    expected, actual = normalized_speech(reference), normalized_speech(candidate)
+    if not expected or not actual:
+        return False
+    if expected == actual:
+        return True
+    if language != "ja":
+        return False
+    converter = japanese_reading_converter()
+    expected_reading = "".join(part["hira"] for part in converter.convert(expected))
+    actual_reading = "".join(part["hira"] for part in converter.convert(actual))
+    return expected_reading == actual_reading
 
 
 def probe_phrase(clip, language, text, start, end, recognize):

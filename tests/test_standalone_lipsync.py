@@ -11,6 +11,7 @@ from runtime.utils import read_json, write_json
 from stages.lipsync.speaker_binding import bind_replacement
 from stages.lipsync.standalone import active_frames, visible_windows, run_stage
 from stages.prepare.run import run_stage as prepare_video
+from stages.speakers.identity import normalize_tracks
 
 
 class StandalonePlanTests(unittest.TestCase):
@@ -36,7 +37,7 @@ class StandalonePlanTests(unittest.TestCase):
                 windows = visible_windows(vision, [True, True], "landmarker.task")
                 self.assertEqual([(start, end) for start, end, _, _ in windows], expected)
 
-    def test_drives_keep_pause_audio_but_paste_windows_remain_speech_only(self):
+    def test_drives_keep_pause_audio_and_plan_selects_full_window_pasteback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, vision, plan = root / "source.wav", root / "vision.json", root / "plan.json"
@@ -49,7 +50,9 @@ class StandalonePlanTests(unittest.TestCase):
                                             "bboxes": [[0, 0, 32, 32]] * 6}]})
             with patch("stages.lipsync.standalone.active_frames", return_value=[True, True, False, False, True, True]):
                 run_stage(vision=vision, audio=source, output=plan)
-            (job,) = read_json(plan)["jobs"]
+            planned = read_json(plan)
+            self.assertEqual(planned["output_mode"], "lipsync")
+            (job,) = planned["jobs"]
             self.assertEqual(job["target_speech_intervals"],
                              [{"start": 0, "end": .08}, {"start": .16, "end": .24}])
             with wave.open(job["drive_audio_path"]) as drive:
@@ -123,6 +126,58 @@ class StandalonePlanTests(unittest.TestCase):
         both = {"first": "person_a", "second": "person_b"}
         self.assertEqual(replacement_people(source, ["one_voice"] * 50, both, 25), {})
         self.assertEqual(replacement_people(source, [None] * 15 + ["new"] * 35, both, 25), {})
+
+    def test_silent_source_keeps_first_person_across_cuts_and_never_switches(self):
+        def track(name, shot, start, end):
+            return {"id": name, "shot_id": shot, "frames": list(range(start, end)),
+                    "bboxes": [[0, 0, 32, 32]] * (end - start), "confidence": [.9] * (end - start)}
+
+        vision = {"frames": 75, "fps": 25, "video_path": "video.mp4",
+                  "shots": [{"id": "intro", "start_frame": 0, "end_frame": 25},
+                            {"id": "pair", "start_frame": 25, "end_frame": 50},
+                            {"id": "other", "start_frame": 50, "end_frame": 75}],
+                  "tracks": [track("a1", "intro", 5, 25), track("a2", "pair", 25, 50),
+                             track("b1", "pair", 25, 50), track("b2", "other", 50, 75)]}
+        identity = {"track_to_person": {"a1": "a", "a2": "a", "b1": "b", "b2": "b"}}
+        self.assertEqual(normalize_tracks(vision)[0]["asd_scores"], [None] * 20)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vision_path, identity_path, diarization_path = (root / name for name in
+                                                              ("vision.json", "identity.json", "diarization.json"))
+            audio_path = root / "audio.wav"
+            with wave.open(str(audio_path), "wb") as audio:
+                audio.setparams((1, 2, 16000, 75 * 640, "NONE", "not compressed"))
+                audio.writeframes(np.full(75 * 640, 400, dtype="<i2").tobytes())
+            write_json(identity_path, identity)
+            write_json(vision_path, vision)
+            with patch("stages.lipsync.standalone.active_frames", return_value=[True] * 75):
+                # A video can lack an audio track entirely.
+                plan_path = root / "plan.json"
+                run_stage(vision=vision_path, audio=audio_path, output=plan_path, identity=identity_path)
+                plan = read_json(plan_path)
+                self.assertEqual(plan["speaker_binding"], {"mode": "first_visible_person", "person_id": "a",
+                                                           "unmatched_target_speakers": [], "skipped_speech_frames": 30})
+                self.assertEqual([(job["person_id"], job["start_frame"], job["end_frame"]) for job in plan["jobs"]],
+                                 [("a", 5, 25), ("a", 25, 50)])
+
+                # Original speech later in the video must keep the dialogue route active.
+                write_json(diarization_path, {"source": [{"speaker_id": "s", "start": 4.0, "end": 5.0}],
+                                              "target": []})
+                run_stage(vision=vision_path, audio=audio_path, output=plan_path,
+                          identity=identity_path, diarization=diarization_path)
+                self.assertEqual(read_json(plan_path)["speaker_binding"]["mode"], "timeline_speaker_binding")
+                self.assertEqual(read_json(plan_path)["jobs"], [])
+
+                # Simultaneous entrances are ambiguous even if a solo shot follows.
+                vision["tracks"].append(track("b0", "intro", 6, 25))
+                identity["track_to_person"]["b0"] = "b"
+                write_json(identity_path, identity)
+                write_json(vision_path, vision)
+                write_json(diarization_path, {"source": [], "target": []})
+                run_stage(vision=vision_path, audio=audio_path, output=plan_path,
+                          identity=identity_path, diarization=diarization_path)
+                self.assertEqual(read_json(plan_path)["speaker_binding"]["mode"], "speaker_selection_required")
+                self.assertEqual(read_json(plan_path)["jobs"], [])
 
     def test_muted_video_and_target_audio_stop_at_shorter_input(self):
         with tempfile.TemporaryDirectory() as directory:
