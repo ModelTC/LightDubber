@@ -5,10 +5,10 @@
 | What you want to do | Mode | Browser address |
 | --- | --- | --- |
 | Upload a video and dub it with local models | [Local web service](#local) | `http://127.0.0.1:18320/` |
-| Translate with TokenHub and clone voices with LightX2V Studio | [API-backed web service](#api) | `http://127.0.0.1:18320/` |
+| Translate with TokenHub and clone voices with LightX2V API | [API-backed web service](#api) | `http://127.0.0.1:18320/` |
 | Inspect intermediate results, correct a face, line, or timestamp, and rerun downstream nodes | [Studio node editor](#studio) | `http://127.0.0.1:18321/studio` |
 
-The local and API modes use the same upload and results page. LightDubber Studio is the project's node editor and supports either model setup. LightX2V Studio is the hosted Fish S2 Pro voice cloning and synthesis service.
+The local and API modes use the same upload and results page. LightDubber Studio is the project's node editor and supports either model setup. LightX2V API is the hosted Fish S2 Pro voice cloning and synthesis service.
 
 <a id="setup"></a>
 
@@ -105,13 +105,36 @@ export TRANSLATION_MODEL="deepseek-v4-1-flash-261017/huoshan_L/huoshan"
 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 ```
 
-Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the hidden prompts. For unattended launches, supply these variables in the server environment. TokenHub receives dialogue and translation context. LightX2V Studio receives speaker reference audio and translated lines. Speaker analysis, dialogue separation, lip-sync, and mixing run on the server. Once the workers are ready, open `http://127.0.0.1:18320/`.
+Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the hidden prompts. For unattended launches, supply these variables in the server environment. TokenHub receives dialogue and translation context. LightX2V API receives speaker reference audio and translated lines. Speaker analysis, dialogue separation, lip-sync, and mixing run on the server. Once the workers are ready, open `http://127.0.0.1:18320/`.
 
 Set `TRANSLATION_MODEL` to a full model ID available to your TokenHub account. The value above illustrates a routed model name. The following command checks the key and model with one real translation.
 
 ```bash
 bash scripts/serve.sh api --check-translation
 ```
+
+Standalone lip sync uses the same worker and accepts a video and a complete replacement soundtrack. The result follows the shorter input duration. For multi-person footage, keep the replacement dialogue in the same order and timing as the original. The worker identifies the original speakers and matches replacement voices to face tracks using temporal overlap. It keeps the original picture where the speaker is unclear, out of frame, or overlapping another voice in the mixed track. Single-person footage can use new dialogue directly. If the original has no dialogue, the worker can also lock onto the first stable face that appears alone, follow that person into later multi-person shots, and preserve the original picture when the selected person is absent. An ambiguous opening requires a speaker selection. Inference runs within a shot in windows of up to 15 seconds, and the finished video uses the replacement soundtrack.
+
+Videos with actual lip edits are delivered at 25fps, matching upstream TBDub inference and output; they are not converted back to 30fps. Source frames are time-resampled to the model clock without changing playback speed or native dimensions. Composition reads original decoded pixels and applies only local face changes, rather than using a low-resolution preview. Working H.264 video is lossless. Final video uses upstream CRF 10 / medium / yuv420p, with one video encode followed by stream-copy audio muxing. Existing Lab color matching and spatial feathering remain. Audio-only replacement keeps the source frame rate and stream-copies video when no original frames are discarded. Face inference remains 512×512; regenerated facial detail cannot be lossless.
+
+参考 / Reference: [TBDub output and paste-back](https://github.com/TaoLiveAIGC/TBDub/blob/19e18e4ba8e2a19e6716cb38110ee2de1dae9bb3/video_utils.py#L198-L250).
+
+```bash
+python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
+  --source input.mp4 --target-audio voice.wav --output synced.mp4
+```
+
+### Studio queue client
+
+For translated dialogue, submit a source video and a target language. Pass
+`--no-sync-lips` to preserve the original frames. For lip sync with a supplied
+soundtrack, use `--output-mode lipsync --target-audio <file>`. The worker
+uses the shorter of the video and audio durations.
+
+An external worker can pass `--api <service-url> --request-id <stable-id>
+--receipt <private-file>` to `scripts/dub_video.py`. Keep the receipt on
+persistent storage. A retry on the same service resumes the existing job.
+The client writes translated subtitles next to the delivered video when available.
 
 ### Use another API provider
 
@@ -134,12 +157,20 @@ Choose one command. Studio has its own queue and workflow data. For API mode, se
 | Model setup | Command |
 | --- | --- |
 | Start local LightLLM, Qwen3-TTS, and TBDub | `TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio` |
-| Use TokenHub and LightX2V Studio with local TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
+| Use TokenHub and LightX2V API with local TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
 | Attach to running services, for example those started for the local web service | `DUB_GPUS=3 bash scripts/serve.sh studio --config "$DUB_RUN_ROOT/local/latest/config.json"` |
 
 To run the one-click web UI and Studio side by side, use the last command and select a free GPU for Studio's workflow worker. To reuse an API deployment, use `"$DUB_RUN_ROOT/api/latest/config.json"` and set the credentials named by that config in Studio's environment. Keep the process that owns the model services running. For a one-click page attached with `--config`, choose `local` for LightLLM/vLLM with Qwen3-TTS, or `api` for hosted translation and speech. Studio accepts mixed backends too, such as API translation with local Qwen3-TTS. In the editor, run through the speaker-binding node to review the faces and lines before rendering the rest. [Studio editor guide (Chinese)](studio.md)
 
 <a id="operations"></a>
+
+### Single-GPU low-memory mode
+
+With the credentials and model paths configured above, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v --low-vram` for external translation and speech. Use a matching LightX2V checkout with chunked TBDub decoding.
+
+The audio encoder and forced aligner move to host memory during source separation. The ASR decoder stays on the GPU. Separation and lip rendering take turns, and the VAE retains temporal state across chunks. Omit the flag for the original behavior.
+
+For independently launched services, set `DUB_VRAM_LOCK` to the same absolute file path in both processes. Both must be able to lock that file exclusively. Use a different file per GPU. This mode is incompatible with sequence parallelism. Allow additional memory for local TTS.
 
 ## Multiple GPUs, public access, and shutdown
 
@@ -185,7 +216,7 @@ The queue and uploads for each mode are stored separately under `DUB_RUN_ROOT` i
 Local models, API backends, and Studio share the same correction pipeline:
 
 1. Use separated foreground speech and visible speaking activity to recover syllables omitted by an aligned dialogue boundary. Speaker assignments, adjacent lines, scene cuts, and manual timestamps constrain these corrections.
-2. Translate each turn and measure synthesized speech, with at most three translation versions and three speech takes per version. Keep the original video timeline.
+2. Translate each turn and measure synthesized speech. Accept aligned candidates within the preferred 1.2× speed limit. When speech is too long, prioritize a shorter translation using its measured duration; synthesize a rewrite only if it meets the shortening budget. Reuse measured candidates when text repeats or shortening is ineffective. Keep the original video timeline and the existing fallback, with at most three translation versions and three speech takes per version.
 3. Submit the complete video dialogue to the configured translation LLM in one review: every scene's source text, selected translation, speaker, time window, and measured speech duration. Check omissions, repetition, references, numbers, and consistency without truncating dialogue or applying filename-specific corrections.
 4. Synthesize only changed lines again, with at most three takes. Reuse unchanged speech and perform no further per-line translation rewrites. Retain manual translations, speaker bindings, and the fixed video timeline.
 
@@ -207,3 +238,7 @@ Independent translation and duration-rewrite requests run with at most four requ
 S3FD processes four frames per batch and uses compiled NMS with the original top-k and tie ordering. It retains every frame, resolution, confidence thresholds, and quality-95 JPEG persistence. Stage logs record `gpu`, `queue_seconds`, and `execution_seconds`. Startup logs are in `model_scheduler.log`, `worker_slot<slot>.log`, and `resident/gpu<gpu>/` under the service data directory.
 
 Canceling a video skips its queued model calls. An already executing microbatch may finish so cancellation does not kill a model shared with other videos. Service shutdown terminates both orchestrator and model process groups.
+
+## Translated subtitle timing
+
+The existing Qwen forced aligner is reused on final retimed speech after tempo and clause-pause adjustments. Supported target languages export absolute word timestamps in the delivered subtitle track; Studio uses the same word-aware segmentation as avatar captions. No new Fish API or model is required. If the aligner is unavailable or does not support the target language, the result records alignment as unavailable and uses word-safe text segmentation rather than source-language or fabricated word timestamps.

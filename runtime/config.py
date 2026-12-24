@@ -38,6 +38,7 @@ def normalize_config(config):
             raise ValueError(f"LightX2V TTS supports {LIGHTX2V_TTS_MODEL}; remove or correct tts_model")
     config = {**defaults, **config}
     config.pop("s3fd_repo", None)
+    config.pop("transition_seconds", None)  # Older configurations supplied a time fade for paste-back.
     config.pop("duration_fit", None)  # Older configurations used a separate API timing path.
     for key in PYTHON_KEYS:
         config.setdefault(key, config["python"])

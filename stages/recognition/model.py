@@ -6,7 +6,7 @@ from itertools import islice
 from pathlib import Path
 
 from runtime.models import get
-from runtime.languages import LANGUAGES
+from runtime.languages import SOURCE_LANGUAGES
 
 from stages.recognition.alignment import (
     collapsed_phrases, displaced_phrase_candidates, realign_displaced_phrases, repair_word_times, verify_phrase_times,
@@ -90,7 +90,7 @@ class QwenForcedAligner:
     def align_batch(self, requests):
         audios, texts, languages, word_groups = [], [], [], []
         for audio, text, language in requests:
-            name = LANGUAGES[language]
+            name = SOURCE_LANGUAGES[language]
             alignment_text, groups = prepare_alignment_text(
                 text, language, partial(self.processor.split_words_for_alignment, language=name))
             audios.append(str(audio) if isinstance(audio, Path) else audio)
@@ -131,7 +131,7 @@ def recognize_batch(model, processor, clips, language, *, max_new_tokens=1024):
 
     request = {"audio": clips}
     if language != "auto":
-        request["language"] = LANGUAGES[language]
+        request["language"] = SOURCE_LANGUAGES[language]
     inputs = processor.apply_transcription_request(**request).to(model.device, model.dtype)
     with torch.inference_mode():
         graph = getattr(model, "dubbing_decoder", None)
@@ -177,7 +177,7 @@ def transcribe_qwen3(waveform, *, asr_model, align_model, language, device="cuda
     model, processor = qwen_asr(asr_model, device)
 
     batch_size = asr_batch_size(device)
-    regions = transcription_windows(len(waveform) / SAMPLE_RATE)
+    regions = transcription_windows(len(waveform) / SAMPLE_RATE, turns if source_language == "auto" else ())
     requests = ((r, waveform[round(r["start"] * SAMPLE_RATE):round(r["end"] * SAMPLE_RATE)]) for r in regions)
     clips = []
     try:

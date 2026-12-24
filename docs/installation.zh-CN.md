@@ -5,10 +5,10 @@
 | 我要做什么 | 启动模式 | 浏览器地址 |
 | --- | --- | --- |
 | 上传视频，用本地模型自动翻译、配音 | [本地一键网页](#local) | `http://127.0.0.1:18320/` |
-| 上传视频，调用 TokenHub 翻译、LightX2V Studio 克隆音色和配音 | [API 一键网页](#api) | `http://127.0.0.1:18320/` |
+| 上传视频，调用 TokenHub 翻译、LightX2V API 克隆音色和配音 | [API 一键网页](#api) | `http://127.0.0.1:18320/` |
 | 查看中间结果，手动改台词、时间和人脸，再局部重跑 | [Studio 节点画布](#studio) | `http://127.0.0.1:18321/studio` |
 
-本地和 API 模式使用同一个一键网页。Studio 指 LightDubber 的节点编辑器，可选择任一种模型配置。LightX2V Studio 是提供 Fish S2 Pro 克隆和语音合成的云服务。
+本地和 API 模式使用同一个一键网页。Studio 指 LightDubber 的节点编辑器，可选择任一种模型配置。LightX2V API 是提供 Fish S2 Pro 克隆和语音合成的云服务。
 
 <a id="setup"></a>
 
@@ -105,12 +105,23 @@ export TRANSLATION_MODEL="deepseek-v4-1-flash-261017/huoshan_L/huoshan"
 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh api
 ```
 
-在终端提示时分别输入 `TOKENHUB_API_KEY` 和 `LIGHTX2V_API_KEY`，输入时无回显。在非交互式部署中，通过服务进程的环境注入这两个变量。TokenHub 接收原文和翻译上下文，LightX2V Studio 接收说话人的参考音频和译文。说话人分析、对白分离、口型计算和混音留在本机。服务就绪后打开 `http://127.0.0.1:18320/`。
+在终端提示时分别输入 `TOKENHUB_API_KEY` 和 `LIGHTX2V_API_KEY`，输入时无回显。在非交互式部署中，通过服务进程的环境注入这两个变量。TokenHub 接收原文和翻译上下文，LightX2V API 接收说话人的参考音频和译文。说话人分析、对白分离、口型计算和混音留在本机。服务就绪后打开 `http://127.0.0.1:18320/`。
 
 启动前须设置 `TRANSLATION_MODEL`。示例为带渠道后缀的模型 ID，请换成你的 TokenHub 账号有权使用的完整名称。下列命令会实际翻译一句话，验证密钥与模型。
 
 ```bash
 bash scripts/serve.sh api --check-translation
+```
+
+独立对口型与译制共用 Worker。上传视频和完整目标音轨，成片按两者中较短的时长生成。多人素材会分析原片说话人与人脸轨迹，再按两条音轨的对白时间重合度绑定新声音。请让新配音沿用原对白的顺序和时间。只有绑定明确且选中人物可见的片段会编辑嘴型。混音中两人同时说话的片段保留原画。单人素材可以直接使用新配音。原片没有对白时，多人素材也可自动绑定第一个稳定且单独出镜的人，后续继续跟踪同一人。绑定人物离开画面时保留原画，开场人物无法区分时需要选择说话人。推理在同一镜头内连续处理，每窗最长 15 秒，成片使用目标音轨。
+
+实际修改口型的成片统一以 25fps 交付，与 TBDub 上游的推理、写出时间轴一致，不再转回 30fps。原视频按时间重采样为 25fps，保留原分辨率；合成读取原始解码像素，只应用人脸区域的变化，避免使用低清预览作底片。工作视频使用无损 H.264，最终采用上游的 CRF 10／medium／yuv420p，只编码一次视频，再复制视频流封装音频。沿用 Lab 颜色匹配和空间边缘羽化。仅替换音频、未修改画面时仍保留原帧率，并在没有丢弃原帧时直接复制视频流。模型仍以 512×512 人脸区域推理，重绘区域不能保证与原片无损一致。
+
+参考 / Reference: [TBDub output and paste-back](https://github.com/TaoLiveAIGC/TBDub/blob/19e18e4ba8e2a19e6716cb38110ee2de1dae9bb3/video_utils.py#L198-L250).
+
+```bash
+python scripts/dub_video.py --api http://127.0.0.1:18320 --output-mode lipsync \
+  --source input.mp4 --target-audio voice.wav --output synced.mp4
 ```
 
 ### 换用其他 API
@@ -134,12 +145,20 @@ DUB_GPUS=2 bash scripts/serve.sh api --config "$PWD/config.local.json"
 | 要使用的模型 | 启动命令 |
 | --- | --- |
 | 本地 LightLLM、Qwen3-TTS 和 TBDub | `TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio` |
-| TokenHub、LightX2V Studio 和本地 TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
+| TokenHub、LightX2V API 和本地 TBDub | `TBDUB_GPUS=1 DUB_GPUS=2 bash scripts/serve.sh studio --backend api` |
 | 复用正在运行的模型服务，例如本地一键网页启动的服务 | `DUB_GPUS=3 bash scripts/serve.sh studio --config "$DUB_RUN_ROOT/local/latest/config.json"` |
 
 同机同时开启一键网页和画布时，使用最后一种方式，并为画布选择空闲的任务 GPU。复用 API 服务时，配置文件改为 `"$DUB_RUN_ROOT/api/latest/config.json"`，并在画布进程的环境中设置配置所引用的凭据。保持提供模型服务的进程运行。一键网页通过 `--config` 复用服务时，LightLLM/vLLM 加 Qwen3-TTS 选 `local`，云端翻译和配音选 `api`。Studio 也能复用混合配置，例如 API 翻译加本地 Qwen3-TTS。画布进入后可先选择「绑定人物与台词」并点击「运行至此」，检查人物和台词，再运行下游。[画布使用与人工校正](studio.md)
 
 <a id="operations"></a>
+
+### 单卡低显存模式
+
+单卡启动时可加 `--low-vram`。例如使用外部翻译和配音服务时，先按上文配置凭据和模型路径，再执行 `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v --low-vram`。需要配套支持分块解码的 LightX2V 版本。
+
+人声分离期间，识别模型的音频编码器和时间对齐模型暂存到内存，ASR 解码器保留在 GPU 上。分离和口型渲染错峰运行，口型解码分块保留时序状态。未启用时沿用原有模式。
+
+手动分开启动分析和渲染进程时，给两端设置相同的 `DUB_VRAM_LOCK` 绝对文件路径。两端须能对同一个文件加排他锁，每张卡使用不同文件。不要与多卡序列并行混用。本地 TTS 仍需单独预留显存。
 
 ## 多卡、公网与停止
 
@@ -185,7 +204,7 @@ curl --noproxy '*' -fsS http://127.0.0.1:18321/healthz
 本地模型、API 和 Studio 使用同一套校正流程：
 
 1. 结合分离后的人声和画面中的说话活动，修正漏掉连续音节的对白边界。人物绑定、相邻对白、切镜和人工时间戳约束校正范围。
-2. 按对白翻译并实测 TTS 时长，最多尝试 3 版译文、每版 3 次配音。保持视频原时间线。
+2. 按对白翻译并实测 TTS 时长，优先接受通过对齐且加速在 1.2 倍以内的候选。超时长时根据实测时长优先缩短译文，改写达到缩短预算后再配音；译文重复或缩短无效时复用已有候选。保留视频原时间线和已有最终兜底，最多尝试 3 版译文、每版 3 次配音。
 3. 将整片所有分镜的原文、最终译文、说话人、时间窗和实测时长一起交给配置的翻译 LLM，统一检查重复、漏义、指代、数字和前后表达。只做一轮整片审校，不截断对白或按文件名套用修正。
 4. 只为审校改过的句子重新配音，最多 3 次；没有修改的句子复用原配音。此后不再逐句改写译文。语音仍按固定时间线放置，保留人工译文和绑定关系。
 
@@ -207,3 +226,7 @@ curl --noproxy '*' -fsS http://127.0.0.1:18321/healthz
 - 取消任务会取消其等待中的模型调用；正在执行的一个微批允许结束，以免影响共享该模型的其他任务。关闭网页时会关闭其任务进程组和共享模型进程组。
 
 短视频任务数不足、网络 API 等待或 CPU 编码受限时，GPU 利用率仍会下降。应结合队列等待时间、阶段执行时间和视频完成吞吐判断性能，不能只看 GPU 利用率。
+
+## 译后字幕时间轴
+
+复用已有 Qwen 对齐模型，在语速和句间停顿调整完成后对最终配音做词级对齐，支持的目标语种通过字幕轨交付绝对时间戳，Studio 与数字人共用按词分段逻辑。不新增 Fish 接口或模型。对齐不可用或目标语种不受对齐器支持时，结果记录 unavailable，使用不拆英文单词的文字分段，不冒用原文时间戳，也不伪造词级时间戳。

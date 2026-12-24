@@ -44,7 +44,7 @@
 | **多人对白处理** | 结合声音、人脸身份与画面中的说话动作，将对白关联到对应角色。 |
 | **跨镜头角色关联** | 匹配在不同镜头中出现的同一角色，按镜头边界规划口型编辑。 |
 | **上下文翻译** | 结合前后对白和同一角色之前的发言翻译每句台词。 |
-| **角色配音与口型同步** | 使用本地 Qwen3-TTS 或 LightX2V Studio 的 Fish Audio S2 Pro 克隆角色音色，再用译音驱动对应人物的口型。 |
+| **角色配音与口型同步** | 使用本地 Qwen3-TTS 或 LightX2V API 提供的 Fish Audio S2 Pro 克隆角色音色，再用译音驱动对应人物的口型。 |
 | **限时配音** | 生成简洁译文，实测语音时长并利用对白间的静默，贴合原片时间线。 |
 | **原片背景氛围** | 分离对白与背景声，将新配音与原片音乐、环境声重新混合。 |
 | **本地模型与 API** | 翻译、TTS 可分别选择本地模型或 API，各阶段模型可独立替换，无需重写流程。 |
@@ -108,7 +108,7 @@ https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e
 
 本地模型和 API 共用时长规则。每句最多尝试三个译文版本，每版最多合成三个样本并实测时长，达标即停止。尝试结束后仍偏长就加速到窗口内，偏短就将剩余对白区间留空。
 
-LightX2V Studio 会为同一角色的台词复用克隆音色。OpenAI 兼容 TTS 使用配置的预设音色。没有可靠可见人脸的对白只做配音。
+LightX2V API 会为同一角色的台词复用克隆音色。OpenAI 兼容 TTS 使用配置的预设音色。没有可靠可见人脸的对白只做配音。
 
 </details>
 
@@ -125,12 +125,18 @@ cd LightDubber
 | 要启动的服务 | 启动命令 | 浏览器地址 |
 | --- | --- | --- |
 | 一键译制，本地 LightLLM 翻译、Qwen3-TTS 配音 | `bash scripts/serve.sh local` | `http://127.0.0.1:18320/` |
-| 一键译制，TokenHub 翻译、LightX2V Studio 克隆音色并配音 | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
+| 一键译制，TokenHub 翻译、LightX2V API 克隆音色并配音 | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
 | LightDubber Studio 节点画布，可校对时间戳、台词、配音与人脸绑定 | `bash scripts/serve.sh studio` | `http://127.0.0.1:18321/studio` |
 
 启动器按所选模式拉起本地模型服务。使用 API 时需先设置 TokenHub 模型 ID，再按终端提示输入服务端密钥。[API 配置](docs/installation.zh-CN.md#api)
 
 Studio 默认使用本地模型，加 `--backend api` 即可调用云端翻译和配音。需要分享网页时，在命令末尾加 `--public`。[分配 GPU、查看日志与停止服务](docs/installation.zh-CN.md#operations) · [画布操作](docs/studio.md)
+
+### 云端配音与已有音轨
+
+设置 `LIGHTX2V_API_KEY` 即可调用 LightX2V API 克隆音色和合成语音。翻译模型单独配置，[API 启动示例](docs/installation.zh-CN.md#api)使用 TokenHub 翻译。
+
+已有完整混音时，给 `main.py` 译制命令加上 `--soundtrack mix.wav --subtitles lines.jsonl`。字幕文件采用 UTF-8 编码，每行一条，例如 `{"start":0.2,"end":1.4,"text":"你好"}`，时间单位为秒。音轨与视频的时长差不能超过 150 毫秒。程序直接使用这份混音，仍可同步口型。
 
 ### 八张 L40S 部署译制 API
 

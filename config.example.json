@@ -10,7 +10,6 @@
   "detection_confidence": 0.5,
   "context_seconds": 0.7,
   "edit_context_seconds": 0.6,
-  "transition_seconds": 0.3,
   "comparison": true,
   "sam_audio_model": "models/SAM-Audio-Large-TV",
   "sam_audio_text_encoder": "models/SAM-Audio-Large-TV/t5-base",

@@ -10,7 +10,7 @@ Studio 按节点展示一条视频的译制过程。可以在原片上核对人�
 bash scripts/serve.sh studio
 ```
 
-如需调用 TokenHub 翻译和 LightX2V Studio 配音，先设置 `TRANSLATION_MODEL`，再运行 `bash scripts/serve.sh studio --backend api`。如果一键网页已启动模型服务，可用 `studio --config` 接入其配置。TBDub 节点将待生成的口型片段分配给空闲实例。密钥从服务端环境读取。各模式的完整启动命令、GPU 分配和公网访问见[安装与启动](installation.zh-CN.md#studio)。
+如需调用 TokenHub 翻译和 LightX2V API 配音，先设置 `TRANSLATION_MODEL`，再运行 `bash scripts/serve.sh studio --backend api`。如果一键网页已启动模型服务，可用 `studio --config` 接入其配置。TBDub 节点将待生成的口型片段分配给空闲实例。密钥从服务端环境读取。各模式的完整启动命令、GPU 分配和公网访问见[安装与启动](installation.zh-CN.md#studio)。
 
 ## 使用画布
 

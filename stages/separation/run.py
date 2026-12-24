@@ -3,9 +3,11 @@
 import hashlib
 import json
 import math
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
+from runtime.models import sam_device
 from stages.separation.history import separation_history
 from stages.separation.residual import AUDIT_POLICY, ResidualAuditor, audit_regions, refine_residual
 from stages.separation.model import SAMSession
@@ -182,9 +184,10 @@ def prepare_source(source_video, output_dir, duration, model_dir, text_encoder_d
     session = None if speech_intervals == [] and passes == 1 else SAMSession(model_dir, text_encoder_dir, device)
     audit = None
     try:
-        speech, background, rounds = separate_passes(
-            residual_input, session, output, description, chunk_seconds, overlap_seconds, seed,
-            speech_intervals, passes)
+        with sam_device(session.model, device) if session else nullcontext():
+            speech, background, rounds = separate_passes(
+                residual_input, session, output, description, chunk_seconds, overlap_seconds, seed,
+                speech_intervals, passes)
         if asr_model is not None:
             regions = audit_regions(json.loads(analysis_plan.read_text()), duration)
             auditor = ResidualAuditor(asr_model, device) if regions else None

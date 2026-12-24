@@ -17,7 +17,8 @@ import soundfile as sf
 
 from runtime.clients import Translator
 from stages.speech import run as speech
-from stages.speech.model import APISpeechModel, REVIEW_SYSTEM
+from stages.speech.model import APISpeechModel
+from stages.speech.review import dialogue_review_prompts
 from stages.speech.utils import loudness_references, summarize_timings
 
 
@@ -36,7 +37,8 @@ class FakeSpeechModel:
         for row in request["rows"]:
             if Path(row["path"]).exists():
                 continue
-            samples = round(self.durations.get(row["text"], 2) * 24000)
+            seconds = self.durations.get((row["text"], row["seed"]), self.durations.get(row["text"], 2))
+            samples = round(seconds * 24000)
             timeline = np.arange(samples) / 24000
             audio = (.1 * np.sin(2 * np.pi * 240 * timeline)).astype(np.float32)
             sf.write(row["path"], audio, 24000, subtype="FLOAT")
@@ -76,19 +78,6 @@ class SpeechCacheTests(unittest.TestCase):
         output = self.output / f"shortening_round_{number}"
         output.mkdir(exist_ok=True)
         return output
-
-    def translator(self, texts):
-        calls = []
-
-        def translate(records, conversation, args, shorten=False, output=None):
-            calls.append([record["id"] for record in records])
-            text = texts[len(calls) - 1]
-            return [{**record, "target_text": text, "translation_attempt": record["shortening_round"],
-                     "translation_history": [*record["translation_history"],
-                                             {"round": record["shortening_round"], "text": text}]}
-                    for record in records]
-
-        return calls, translate
 
     def test_same_text_reuses_exact_wav_and_seed(self):
         item = self.initial()
@@ -182,152 +171,164 @@ class SpeechCacheTests(unittest.TestCase):
         self.assertEqual(speed, 1.)
         self.assertAlmostEqual(start + .70, window["window_end"])
 
-    def test_overflow_fails_before_extreme_tempo(self):
+    def test_overflow_without_fallback_reports_the_unplaced_line(self):
         item = self.initial()
-        with self.assertRaisesRegex(RuntimeError, r"1\.10x tempo limit.*u0"):
-            speech.require_duration_fit([item], self.output)
+        with self.assertRaisesRegex(RuntimeError, "fixed timeline: u0"):
+            speech.align_record(item, self.output)
         report = json.loads((self.output / "incomplete.json").read_text())
         self.assertEqual(report["stage"], "duration_fit")
-        self.assertGreater(report["missing_dialogue"][0]["required_tempo"], 1.10)
+        issue, = report["missing_dialogue"]
+        self.assertEqual(issue["id"], "u0")
+        self.assertGreater(issue["required_tempo"], speech.MAX_TEMPO)
 
     def test_short_clip_uses_measured_atempo_when_guard_overestimates(self):
         self.backend.durations["same words"] = .48
-        item = {**self.initial(), "window_end": .51}
+        item = {**self.initial(), "end": .45, "window_end": .45}
         _, guarded = speech.placement(item)
-        self.assertGreater(guarded, 1.10)
-        speech.require_duration_fit([item], self.output)
+        self.assertGreater(guarded, speech.MAX_TEMPO)
         aligned, waveform = speech.align_record(item, self.output)
-        self.assertLessEqual(aligned["tempo_ratio"], 1.10)
+        self.assertLessEqual(aligned["tempo_ratio"], speech.MAX_TEMPO)
         self.assertLessEqual(aligned["end"], item["window_end"])
         self.assertGreater(len(waveform), 0)
 
-    def test_shortening_review_gives_concrete_feedback_without_neighboring_text(self):
-        record = self.initial()
-        other = {**record, "id": "u1", "text": "a different turn"}
-        translator = SimpleNamespace(close=lambda: None)
-        responses = ["wrong facts", "FAIL: keep the event in the past", "brief phrase", "**PASS**"]
-        with patch.object(speech, "Translator", return_value=translator), \
-                patch.object(speech, "ask_translator", side_effect=responses) as respond:
-            item = speech.translate([record], [record, other], self.args, shorten=True, output=self.output)[0]
-        self.assertEqual(item["target_text"], "brief phrase")
-        self.assertEqual(item["translation_review"], "passed")
-        self.assertIn("a different turn", respond.call_args_list[0].args[1])
-        self.assertNotIn("a different turn", respond.call_args_list[1].args[1])
-        self.assertIn("keep the event in the past", respond.call_args_list[2].args[1])
+    def test_review_rejects_locked_edits_and_only_resynthesizes_the_corrected_line(self):
+        self.backend.durations["She left."] = 1.
+        first = self.initial()
+        other = {**first, "id": "u1", "text": "a different turn", "manual_translation": True}
+        edit = {"id": "u0", "segment_index": 0, "text": "She left.", "reason": "meaning"}
+        args = [first, other], self.references, {}, self.args, self.output
+        with patch("stages.speech.review.Translator") as factory:
+            client = factory.return_value
+            client.side_effect = [json.dumps({"edits": [{**edit, "id": "u1"}]}), json.dumps({"edits": [edit]})]
+            rows, summary = speech.review_fitted_dialogue(*args)
+            resumed, _ = speech.review_fitted_dialogue(*args)
+        self.assertEqual(client.call_count, 2)
+        self.assertIn("a different turn", client.call_args_list[0].args[0])
+        self.assertIn("locked row u1", client.call_args_list[1].args[0])
+        self.assertEqual(summary["changed_ids"], ["u0"])
+        self.assertEqual(rows[0]["target_text"], "She left.")
+        self.assertEqual(rows[0]["translation_review"], "whole_dialogue_corrected")
+        self.assertEqual(resumed[0]["tts_raw_path"], rows[0]["tts_raw_path"])
+        self.assertEqual(rows[1], other)
+        self.assertEqual(len(self.backend.calls), 2)
 
-    def test_repeated_translation_gets_one_distinct_paraphrase_prompt(self):
-        item = self.initial()
-        translator = SimpleNamespace(close=lambda: None)
-        responses = ["same words", "brief phrase", "PASS"]
-        with patch.object(speech, "Translator", return_value=translator), \
-                patch.object(speech, "ask_translator", side_effect=responses) as respond:
-            outcome = speech.translate([item], [item], self.args, shorten=True, output=self.output)[0]
-        self.assertEqual(outcome["target_text"], "brief phrase")
-        self.assertIn("different grammatical construction", respond.call_args_list[1].args[1])
+    def test_rewrite_prompt_includes_prior_takes_and_context(self):
+        other = {**self.record, "id": "u1", "text": "another turn"}
+        attempts = {"u0": [{"text": "same words", "takes_seconds": [2.0]}]}
+        with patch.object(speech, "Translator") as factory:
+            client = factory.return_value
+            client.return_value = "Short."
+            row = speech.retry_translation_one(self.record, attempts=attempts, conversation=[other, self.record],
+                                               config=self.args, output=self.output, version=2)
+        prompt = client.call_args.args[0]
+        self.assertIn("another turn", prompt)
+        self.assertIn("same words", prompt)
+        self.assertIn("2.0", prompt)
+        self.assertEqual(row["target_text"], "Short.")
+        self.assertEqual(row["translation_history"][-1]["review"], "duration_rewrite")
 
-    def test_short_speech_resample_recovers_a_natural_take(self):
-        self.record["target_text"] = "what"
-        item = self.initial()
-        self.backend.durations["what"] = .45
-        recovered = speech.resample_short_utterances([item], self.references, self.args, self.output)[0]
-        self.assertEqual(recovered["id"], item["id"])
-        self.assertEqual(recovered["target_text"], item["target_text"])
-        self.assertNotEqual(recovered["tts_seed"], item["tts_seed"])
-        self.assertEqual(speech.placement(recovered)[1], 1.)
-        self.assertTrue(recovered["natural_resample_attempted"])
-        Path(recovered["tts_raw_path"]).write_bytes(b"corrupt")
-        rebuilt = speech.synthesize([recovered], self.references, self.args, self.output)[0]
-        self.assertEqual(rebuilt["tts_seed"], recovered["tts_seed"])
+    def test_short_speech_resamples_and_rebuilds_the_selected_take(self):
+        self.backend.durations["same words"] = 1.
+        self.backend.durations[("same words", self.args.seed)] = .45
+        row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)
+        self.assertEqual(row["selected_take"], 2)
+        self.assertEqual(row["target_text"], self.record["target_text"])
+        self.assertNotEqual(row["tts_seed"], self.args.seed)
+        self.assertEqual(speech.placement(row)[1], 1.)
+        Path(row["tts_raw_path"]).write_bytes(b"corrupt")
+        rebuilt, = speech.restore_fitted_audio([row], self.references, self.args, self.output)
+        self.assertEqual(rebuilt["tts_seed"], row["tts_seed"])
         self.assertFalse(rebuilt["tts_reused"])
-        self.references["speaker"]["text"] = "changed conditioning"
-        changed = speech.synthesize([rebuilt], self.references, self.args, self.output)[0]
-        self.assertNotIn("natural_resample_attempted", changed)
+        self.assertEqual(len(self.backend.calls), 2)
+        self.assertAlmostEqual(sf.info(rebuilt["tts_raw_path"]).duration, row["tts_duration"])
 
-    def test_shortened_lines_rejected_by_meaning_review_keep_approved_text(self):
+    def test_unclear_source_keeps_the_translation_and_flags_the_segment(self):
         item = self.initial()
-        review = SimpleNamespace(close=lambda: None)
-        with patch.object(speech, "Translator", return_value=review), \
-                patch.object(speech, "ask_translator", side_effect=["wrong words", "FAIL"]):
-            result = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-        self.assertEqual(result["target_text"], "same words")
-        self.assertEqual(result["shortening_stopped_reason"], "meaning_review_rejected")
+        issue = {"id": "u0", "segment_index": 0, "reason": "source_unclear"}
+        with patch("stages.speech.review.Translator") as factory:
+            factory.return_value.return_value = json.dumps({"edits": [], "source_issues": [issue]})
+            rows, summary = speech.review_fitted_dialogue([item], self.references, {}, self.args, self.output)
+        self.assertEqual(rows, [item])
+        self.assertEqual(summary["source_issues"], [issue])
+        self.assertEqual(summary["changed_ids"], [])
         self.assertEqual(len(self.backend.calls), 1)
 
     def test_unchanged_translation_stops_and_resumes(self):
-        item = self.initial()
-        calls, translate = self.translator(["same words"])
-        with patch.object(speech, "translate", translate):
-            result = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-            self.assertEqual(result["shortening_stopped_reason"], "unchanged_translation")
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(len(self.backend.calls), 1)
-            speech.shorten_to_fit([result], self.references, self.args, self.output)
-            self.assertEqual(len(calls), 1)
+        with patch.object(speech, "Translator") as factory:
+            client = factory.return_value
+            client.return_value = "same words"
+            row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)
+            resumed, = speech.fit_dialogue([row], self.references, self.args, self.output)
+        self.assertEqual(row["duration_attempts"][1]["reused_version"], 1)
+        self.assertEqual(row["timing_fallback"], "speed_up")
+        self.assertEqual(resumed, row)
+        client.assert_called_once()
+        self.assertEqual(len(self.backend.calls), 1)
 
     def test_changed_text_without_duration_gain_keeps_previous(self):
-        item = self.initial()
-        self.backend.durations["longer words"] = 2.5
-        calls, translate = self.translator(["longer words"])
-        with patch.object(speech, "translate", translate):
-            result = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-        self.assertEqual(result["shortening_stopped_reason"], "no_duration_improvement")
-        self.assertEqual(result["tts_raw_path"], item["tts_raw_path"])
-        self.assertEqual(len(calls), 1)
+        self.backend.durations["Longer."] = 2.5
+        with patch.object(speech, "Translator") as factory:
+            factory.return_value.return_value = "Longer."
+            row, = speech.fit_dialogue([self.record], self.references, self.args, self.output,
+                                        tts_takes=1, translation_versions=2)
+        self.assertEqual(row["selected_version"], 1)
+        self.assertEqual(row["target_text"], "same words")
+        self.assertEqual(row["duration_attempts"][1]["text"], "Longer.")
         self.assertEqual(len(self.backend.calls), 2)
 
     def test_run_revalidates_completed_audio_on_resume(self):
-        self.backend.durations["same words"] = .8
+        self.backend.durations["same words"] = 1.
         self.args.output_dir = str(self.output / "speech")
         self.args.plan = str(self.output / "plan.json")
         self.args.speech_source = str(self.output / "source.wav")
         Path(self.args.plan).write_text(json.dumps({"frames": 48, "fps": 24}))
         sf.write(self.args.speech_source, np.ones(96000, dtype=np.float32) * .1, 48000, subtype="FLOAT")
 
-        def assemble(records, references, plan, args, output):
-            result = {"utterances": records, "voice_references": references}
-            speech.write_json(output / "dialogue.json", result)
-            return result
-
-        with patch.object(speech, "speaking_windows", return_value=[self.record]), \
-                patch.object(speech, "voice_references", return_value=self.references), \
-                patch.object(speech, "shorten_to_fit", side_effect=lambda records, *args: records), \
-                patch.object(speech, "assemble", assemble):
+        with (
+            patch.object(speech, "speaking_windows", side_effect=lambda *_: [self.record]),
+            patch.object(speech, "voice_references", return_value=self.references),
+            patch("stages.speech.review.Translator") as factory,
+        ):
+            factory.return_value.return_value = '{"edits": [], "source_issues": []}'
             original = speech.run_stage(**vars(self.args))
-            path = Path(original["utterances"][0]["tts_raw_path"])
-            audio = path.read_bytes()
+            item = original["utterances"][0]
+            path = Path(item["tts_raw_path"])
+            samples, rate = sf.read(path)
             speech.run_stage(**vars(self.args))
             self.assertEqual(len(self.backend.calls), 1)
             path.write_bytes(b"corrupt")
+            Path(item["tts_generated_path"]).unlink()
             recovered = speech.run_stage(**vars(self.args))
-            self.assertEqual(path.read_bytes(), audio)
-            self.assertEqual(len(self.backend.calls), 2)
-            self.assertFalse(recovered["utterances"][0]["tts_reused"])
+        audio, recovered_rate = sf.read(path)
+        self.assertEqual(recovered_rate, rate)
+        np.testing.assert_array_equal(audio, samples)
+        self.assertEqual(len(self.backend.calls), 2)
+        self.assertFalse(recovered["utterances"][0]["tts_reused"])
+        factory.return_value.assert_called_once()
 
-    def test_resume_after_improvement_continues_next_round(self):
-        item = self.initial()
-        self.backend.durations["short words"] = 1.5
-        calls, translate = self.translator(["short words"])
-        with patch.object(speech, "translate", translate), patch.object(speech, "SHORTENING_ROUNDS", 1):
-            item = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-        self.assertEqual(item["shortening_rounds_completed"], 1)
-        self.assertNotIn("shortening_stopped_reason", item)
-        calls, translate = self.translator(["short words"])
-        with patch.object(speech, "translate", translate):
-            result = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(result["shortening_rounds_completed"], 2)
-        self.assertEqual(result["shortening_stopped_reason"], "unchanged_translation")
+    def test_interrupted_fit_reuses_measured_audio_and_rewrite_on_resume(self):
+        self.backend.durations["Short."] = 1.5
+        with patch.object(speech, "Translator") as factory:
+            client = factory.return_value
+            client.side_effect = ["Short.", ConnectionError("interrupted"), "Short."]
+            with self.assertRaisesRegex(ConnectionError, "interrupted"):
+                speech.fit_dialogue([self.record], self.references, self.args, self.output)
+            self.assertEqual(len(self.backend.calls), 2)
+            row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)
+        self.assertEqual(client.call_count, 3)
+        self.assertEqual(row["selected_version"], 2)
+        self.assertEqual(row["duration_attempts"][2]["reused_version"], 2)
         self.assertEqual(len(self.backend.calls), 2)
 
     def test_improvement_continues_until_unchanged(self):
-        item = self.initial()
-        self.backend.durations["short words"] = 1.5
-        calls, translate = self.translator(["short words", "short words"])
-        with patch.object(speech, "translate", translate):
-            result = speech.shorten_to_fit([item], self.references, self.args, self.output)[0]
-        self.assertEqual(result["target_text"], "short words")
-        self.assertEqual(result["shortening_stopped_reason"], "unchanged_translation")
-        self.assertEqual(len(calls), 2)
+        self.backend.durations["Short."] = 1.5
+        with patch.object(speech, "Translator") as factory:
+            client = factory.return_value
+            client.return_value = "Short."
+            row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)
+        self.assertEqual(row["target_text"], "Short.")
+        self.assertEqual(row["duration_attempts"][-1]["reused_version"], 2)
+        self.assertEqual(client.call_count, 2)
         self.assertEqual(len(self.backend.calls), 2)
 
 
@@ -337,6 +338,8 @@ class SpeechAPITests(unittest.TestCase):
         sf.write(stream, np.ones(2400, dtype=np.float32) * .1, 24000, format="WAV", subtype="FLOAT")
         audio, self.received = stream.getvalue(), []
         received = self.received
+        _, self.review_system = dialogue_review_prompts({"target_language": "en", "dialogue": []})
+        review_system = self.review_system
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -348,11 +351,11 @@ class SpeechAPITests(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
                 if self.path.endswith("/chat/completions"):
-                    review = payload["messages"][0]["content"] == REVIEW_SYSTEM
+                    review = payload["messages"][0]["content"] == review_system
                     limited = payload["messages"][1]["content"] == "truncated request"
                     self.wfile.write(json.dumps({"choices": [{
                         "finish_reason": "length" if limited else "stop",
-                        "message": {"content": "PASS" if review else "translation"},
+                        "message": {"content": '{"edits": [], "source_issues": []}' if review else "translation"},
                     }]}).encode())
                 else:
                     self.wfile.write(audio)
@@ -405,15 +408,13 @@ class SpeechAPITests(unittest.TestCase):
         self.assertEqual(self.received[1][2]["voice"], "voice-a")
         self.assertEqual(self.received[1][2]["response_format"], "wav")
 
-    def test_only_review_accepts_an_explicit_verdict_from_truncated_response(self):
+    def test_translation_and_review_both_reject_truncated_responses(self):
         client = Translator(self.url, "remote-llm", "TEST_LLM_KEY", "openai_compatible")
-        try:
-            with self.assertRaisesRegex(RuntimeError, "did not finish: length"):
-                client("truncated request")
-            result = client("truncated request", system=REVIEW_SYSTEM, allow_partial=True)
-            self.assertEqual(result, "PASS")
-        finally:
-            client.close()
+        self.addCleanup(client.close)
+        with self.assertRaisesRegex(RuntimeError, "did not finish: length"):
+            client("truncated request")
+        with self.assertRaisesRegex(RuntimeError, "did not finish: length"):
+            client("truncated request", system=self.review_system)
 
     def test_deepseek_thinking_options_are_sent_in_request_body(self):
         options = {"thinking": {"type": "disabled"}, "max_tokens": 2048}
@@ -456,26 +457,28 @@ class SpeechAPITests(unittest.TestCase):
                         "translation_url": self.url, "translation_model": "deepseek-chat",
                         "translation_backend": "openai_compatible", "translation_api_key_env": "TEST_LLM_KEY",
                         "translation_options": options}
-            with patch.object(speech, "create_speech_model", return_value=FakeSpeechModel()), \
-                    patch.object(speech, "speaking_windows", return_value=[record]), \
-                    patch.object(speech, "voice_references", return_value={"speaker": {"rms": .1}}), \
-                    patch.object(speech, "synthesize", side_effect=lambda rows, *args: rows), \
-                    patch.object(speech, "shorten_to_fit", side_effect=lambda rows, *args: rows), \
-                    patch.object(speech, "resample_short_utterances", side_effect=lambda rows, *args: rows), \
-                    patch.object(speech, "assemble", side_effect=lambda rows, *args: {"utterances": rows}):
+            backend = FakeSpeechModel()
+            backend.durations["translation"] = .5
+            with (
+                patch.object(speech, "create_speech_model", return_value=backend),
+                patch.object(speech, "speaking_windows", return_value=[record]),
+                patch.object(speech, "voice_references", return_value={"speaker": {"rms": .1}}),
+            ):
                 result = speech.run_stage(**settings)
                 self.assertEqual(result["utterances"][0]["target_text"], "translation")
                 self.assertEqual(result["utterances"][0]["translation_review"], "initial_translation")
-                self.assertEqual(len(self.received), 1)
-                payload = self.received[0][2]
-                self.assertEqual(payload["thinking"], options["thinking"])
-                self.assertEqual(payload["max_tokens"], 2048)
-                self.assertNotIn("temperature", payload)
+                self.assertEqual(result["translation_review"]["reviewed_ids"], ["u0"])
+                self.assertEqual(len(self.received), 2)
+                self.assertEqual(self.received[1][2]["messages"][0]["content"], self.review_system)
+                for _, _, payload in self.received:
+                    self.assertEqual(payload["thinking"], options["thinking"])
+                    self.assertEqual(payload["max_tokens"], 2048)
+                    self.assertNotIn("temperature", payload)
                 saved = json.loads((output / "request.json").read_text())
                 self.assertEqual(saved["backends"]["translation_options"], options)
                 with self.assertRaisesRegex(ValueError, "another request"):
                     speech.run_stage(**{**settings, "translation_options": {"max_tokens": 4096}})
-                self.assertEqual(len(self.received), 1)
+                self.assertEqual(len(self.received), 2)
 
 
 if __name__ == "__main__":

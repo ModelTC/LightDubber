@@ -1,5 +1,10 @@
 """Languages supported by source alignment and local dubbing."""
 
+import json
+from functools import lru_cache
+from pathlib import Path
+
+
 DUBBING_LANGUAGES = {
     "zh": "Chinese",
     "en": "English",
@@ -14,7 +19,23 @@ DUBBING_LANGUAGES = {
 }
 
 SOURCE_LANGUAGES = {**DUBBING_LANGUAGES, "yue": "Cantonese"}
-LANGUAGES = SOURCE_LANGUAGES
+_CATALOG_PATH = Path(__file__).resolve().parents[1] / "configs" / "fish_target_languages.json"
+
+
+@lru_cache(maxsize=1)
+def _fish_targets():
+    return json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
+
+
+def target_languages(backend):
+    return _fish_targets() if backend == "lightx2v" else DUBBING_LANGUAGES
+
+
+def language_name(code):
+    if code in SOURCE_LANGUAGES:
+        return SOURCE_LANGUAGES[code]
+    return _fish_targets()[code]
+
 
 LANGUAGE_LABELS = {
     "zh": "中文",

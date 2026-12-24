@@ -5,11 +5,11 @@ import re
 import unicodedata
 from itertools import accumulate, groupby
 
-from runtime.languages import LANGUAGES
+from runtime.languages import SOURCE_LANGUAGES
 
 
 LATIN_LANGUAGES = frozenset({"en", "de", "fr", "pt", "es", "it"})
-LANGUAGE_NAMES = {name.casefold(): code for code, name in LANGUAGES.items()}
+LANGUAGE_NAMES = {name.casefold(): code for code, name in SOURCE_LANGUAGES.items()}
 SENTENCE_ENDS = tuple(".!?。！？…")
 CLAUSE_ENDS = tuple(",，;；:：")
 LATIN_WORD = re.compile(r"\w+(?:[.\-'’]\w+)*")
@@ -19,7 +19,7 @@ def _language_tag(tag):
     if isinstance(tag, str):
         name = tag.strip().casefold()
         code = LANGUAGE_NAMES.get(name, name.replace("_", "-").split("-", 1)[0])
-        if code in LANGUAGES:
+        if code in SOURCE_LANGUAGES:
             return code
     return None
 
@@ -185,4 +185,4 @@ def foreign_dialogue_languages(audio):
     """Return supported foreign languages that can be isolated in this audio."""
     dominant = _language(audio)
     return {row["source_language"] for row in split_dialogue_languages(audio)["segments"]
-            if row["source_language"] in LANGUAGES and row["source_language"] != dominant}
+            if row["source_language"] in SOURCE_LANGUAGES and row["source_language"] != dominant}

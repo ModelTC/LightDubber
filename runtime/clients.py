@@ -16,8 +16,8 @@ logger = logging.getLogger(__name__)
 API_ATTEMPTS = 3
 API_RETRY_STATUSES = (429, 503)
 MAX_RETRY_WAIT = 30
-STUDIO_BUSY_BACKOFF = (5, 10, 20, 30)
-MAX_STUDIO_BUSY_WAIT = 60
+VOICE_BUSY_BACKOFF = (5, 10, 20, 30)
+MAX_VOICE_BUSY_WAIT = 60
 PERMANENT_API_CODES = ("invalid_clip", "model_offline", "insufficient_quota", "credit_balance_exhausted")
 
 
@@ -88,9 +88,9 @@ def retry_delay(response, backoff):
 
 
 def request_api(send, url, operation, *, attempts=API_ATTEMPTS, retry_statuses=API_RETRY_STATUSES,
-                studio_synthesis=False, **kwargs):
-    busy_attempts = len(STUDIO_BUSY_BACKOFF) + 1
-    max_attempts = max(attempts, busy_attempts) if studio_synthesis else attempts
+                voice_synthesis=False, **kwargs):
+    busy_attempts = len(VOICE_BUSY_BACKOFF) + 1
+    max_attempts = max(attempts, busy_attempts) if voice_synthesis else attempts
     for attempt in range(1, max_attempts + 1):
         backoff = 2 ** (attempt - 1)
         retry_limit, max_wait = attempts, MAX_RETRY_WAIT
@@ -106,16 +106,16 @@ def request_api(send, url, operation, *, attempts=API_ATTEMPTS, retry_statuses=A
                 return response
             payload, error = api_error_payload(response)
             code = error.get("code") or payload.get("code")
-            studio_busy = studio_synthesis and response.status_code == 429 and code == "VOICE_PROVIDER_BUSY"
-            if studio_busy:
-                retry_limit, max_wait = busy_attempts, MAX_STUDIO_BUSY_WAIT
+            voice_busy = voice_synthesis and response.status_code == 429 and code == "VOICE_PROVIDER_BUSY"
+            if voice_busy:
+                retry_limit, max_wait = busy_attempts, MAX_VOICE_BUSY_WAIT
             if attempt >= retry_limit or code in PERMANENT_API_CODES:
                 check_api_status(response, operation, url)
-            wait = retry_delay(response, STUDIO_BUSY_BACKOFF[attempt - 1] if studio_busy else backoff)
+            wait = retry_delay(response, VOICE_BUSY_BACKOFF[attempt - 1] if voice_busy else backoff)
             if wait > max_wait:
                 check_api_status(response, operation, url)
             failure = f"HTTP {response.status_code}"
-            if studio_busy:
+            if voice_busy:
                 failure += " VOICE_PROVIDER_BUSY"
         logger.warning("%s (%s) retry %d/%d after %s in %.1fs", operation, urlsplit(url).hostname or "API",
                        attempt, retry_limit - 1, failure, wait)
@@ -179,8 +179,8 @@ class SpeechSynthesizer:
         self.session.close()
 
 
-def studio_clone_clip(audio):
-    """Return an upload-ready PCM WAV and its duration on the Studio clip policy."""
+def voice_clone_clip(audio):
+    """Return an upload-ready PCM WAV and its duration on the voice clip policy."""
     with wave.open(io.BytesIO(audio), "rb") as reference:
         rate, frames = reference.getframerate(), reference.getnframes()
         minimum_frames = 5 * rate
@@ -188,7 +188,7 @@ def studio_clone_clip(audio):
             return audio, frames / rate
 
         # A speaker may only have a few seconds of clean dialogue in the video.
-        # Preserve that reference with trailing silence for the Studio clip minimum.
+        # Preserve that reference with trailing silence for the voice clip minimum.
         padded = io.BytesIO()
         with wave.open(padded, "wb") as output:
             output.setparams(reference.getparams())
@@ -198,24 +198,25 @@ def studio_clone_clip(audio):
 
 
 class LightX2VSpeechSynthesizer:
-    """LightX2V Studio voice cloning and WAV synthesis with Fish Audio S2 Pro."""
+    """LightX2V voice cloning and WAV synthesis with Fish Audio S2 Pro."""
 
     def __init__(self, url, api_key_env):
         self.url = url.rstrip("/")
         self.session = api_session(api_key_env, use_environment=True)
         if not self.session.headers.get("Authorization"):
             self.session.close()
-            raise ValueError(f"Set {api_key_env} to a LightX2V Studio API key")
+            raise ValueError(f"Set {api_key_env} to a LightX2V API key")
 
-    def clone(self, filename, audio, text, language):
-        audio, duration = studio_clone_clip(audio)
-        data = {"provider": "fish_s2", "language": language, "start_sec": "0", "end_sec": str(duration)}
+    def clone(self, filename, audio, text, language, *, idempotency_key):
+        audio, duration = voice_clone_clip(audio)
+        data = {"language": language, "start_sec": "0", "end_sec": str(duration)}
         if text:
             data.update(reference_mode="manual", text=text)
         # Only a connection timeout or explicit rate limit can safely resubmit the clone.
         response = request_api(
-            self.session.post, f"{self.url}/api/v1/voice/clone", "LightX2V Studio Fish S2 Pro voice clone",
-            retry_statuses=(429,), data=data, files={"file": (filename, audio, "audio/wav")}, timeout=(10, 240),
+            self.session.post, f"{self.url}/api/v1/voice/clone", "LightX2V Fish S2 Pro voice clone",
+            retry_statuses=(429,), headers={"Idempotency-Key": idempotency_key},
+            data=data, files={"file": (filename, audio, "audio/wav")}, timeout=(10, 240),
         )
         result = response.json()
         speaker_id = result.get("speaker_id")
@@ -225,12 +226,10 @@ class LightX2VSpeechSynthesizer:
             raise ValueError("LightX2V did not create the requested Fish Audio S2 Pro voice")
         return speaker_id
 
-    def __call__(self, text, speaker_id, language=None):
-        body = {"speaker_id": speaker_id, "text": text, "speed": 1.0}
-        if language:
-            body["language"] = language
+    def __call__(self, text, speaker_id, language):
+        body = {"speaker_id": speaker_id, "text": text, "speed": 1.0, "language": language}
         response = request_api(self.session.post, f"{self.url}/api/v1/voice/clone/tts",
-                               "LightX2V Studio Fish S2 Pro speech synthesis", studio_synthesis=True,
+                               "LightX2V Fish S2 Pro speech synthesis", voice_synthesis=True,
                                json=body, timeout=(10, 180))
         return response.content
 

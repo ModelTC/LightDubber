@@ -253,10 +253,18 @@ def refine_source_intervals(plan, waveform, rate):
                           bool(active_ranges(foreground, last, math.ceil(end * fps), minimum))))
             if not protected:
                 end = last / fps
+        # Independent audio/text checks own verified outer edges. Visual
+        # activity may still refine the opposite, unverified edge.
+        for check in row.get("source_timing_verification", {}).get("checks", ()):
+            if check["status"] == "applied":
+                if check["edge"] == "start":
+                    start = row["start"]
+                else:
+                    end = row["end"]
         if start < end and (start != row["start"] or end != row["end"]):
             corrected[index] = {
                 **row, "start": start, "end": end,
-                "raw_source_interval": {"start": row["start"], "end": row["end"]},
+                "raw_source_interval": row.get("raw_source_interval", {"start": row["start"], "end": row["end"]}),
                 "source_timing_adjustment": {
                     "method": "contiguous_foreground_and_active_speaker" if contiguous else "foreground_and_active_speaker",
                     "start_shift_seconds": start - row["start"], "end_shift_seconds": end - row["end"],
