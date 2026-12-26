@@ -535,7 +535,10 @@ def paste_video_back(video, raw_video_frames, bboxes, *, regions_only=False):
         x1, y1, x2, y2 = bboxes[frame_idx]
         bbox_w = x2 - x1
         bbox_h = y2 - y1
-        resized_generated = cv2.resize(generated_frame, (bbox_w, bbox_h))
+        height, width = generated_frame.shape[:2]
+        upscale = bbox_w >= width and bbox_h >= height and (bbox_w > width or bbox_h > height)
+        interpolation = cv2.INTER_CUBIC if upscale else cv2.INTER_LINEAR
+        resized_generated = cv2.resize(generated_frame, (bbox_w, bbox_h), interpolation=interpolation)
         original_region = np.asarray(raw_frame.crop((x1, y1, x2, y2)).convert("RGB"))
         blended_region = apply_edge_mask(
             resized_generated,

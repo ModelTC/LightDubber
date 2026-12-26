@@ -43,7 +43,7 @@
   "layer_norm_type": "torch",
   "feature_caching": "NoCaching",
   "use_compile": true,
-  "replace_border_latents": true,
+  "replace_border_latents": false,
   "border_width": 1,
   "color_correction": true,
   "tbdub_gpu_color": false,
