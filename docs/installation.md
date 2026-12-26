@@ -166,15 +166,15 @@ To run the one-click web UI and Studio side by side, use the last command and se
 
 ### Single-GPU low-memory mode
 
-With the credentials and model paths configured above, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v --low-vram` for external translation and speech. Use a matching LightX2V checkout with chunked TBDub decoding.
+Single-GPU workers default to low VRAM mode. For external translation and speech, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v` after configuring the credentials and model paths above. Use a matching LightX2V checkout with chunked TBDub decoding.
 
-The audio encoder and forced aligner move to host memory during source separation. The ASR decoder stays on the GPU. Separation and lip rendering take turns, and the VAE retains temporal state across chunks. Omit the flag for the original behavior.
+The audio encoder and forced aligner move to host memory during source separation. The ASR decoder stays on the GPU. Separation and lip rendering take turns, and the VAE retains temporal state across chunks. Set `DUB_LOW_VRAM=0` to disable this mode or `1` to enable it. The `--low-vram` and `--no-low-vram` flags take precedence. The local launcher also enables it when the pipeline and TBDub share a single GPU.
 
 For independently launched services, set `DUB_VRAM_LOCK` to the same absolute file path in both processes. Both must be able to lock that file exclusively. Use a different file per GPU. This mode is incompatible with sequence parallelism. Allow additional memory for local TTS.
 
 ## Multiple GPUs, public access, and shutdown
 
-- **Video workers.** In the classic UI, `DUB_GPUS=2,3` creates a two-GPU shared model pool with four video task slots. Waiting for translation or lip-sync does not hold a model slot. Studio retains per-workflow GPU allocation.
+- **Video workers.** In the classic UI, `DUB_GPUS=2,3` creates a two-GPU shared model pool with eight video task slots. Waiting for translation or lip-sync does not hold a model slot. Studio retains per-workflow GPU allocation.
 - **Lip-sync replicas.** Set `TBDUB_GPUS=6,7` to launch two replicas with the same weights. Clips from one video or multiple jobs share idle replicas. Results retain their planned order. The default HTTP/metrics port pairs are 18441/18442 and 18443/18444. Local translation listens on 18440 by default. Override the web, translation, first replica HTTP, and first replica metrics ports with `PORT`, `TRANSLATION_PORT`, `TBDUB_PORT`, and `TBDUB_METRIC_PORT`, respectively.
 - **Public web access.** Add `--public` to the launch command. The launcher prints the HTTPS address. It uses `cloudflared` from PATH or `CLOUDFLARED_BIN` by default. For an existing tunnl setup, set `PUBLIC_TUNNEL=tunnl`, `TUNNL_KEY`, and `TUNNL_KNOWN_HOSTS`. Anyone with the link can submit work. API calls use the account configured by the operator.
 - **Shutdown.** In the foreground launch terminal, press `Ctrl+C`. The launcher stops the web server, model services, and tunnel it started. Services attached with `--config` are managed by the process that launched them.
@@ -229,7 +229,7 @@ The local translation service defaults to a 32768-token context, including input
 
 ### Shared inference scheduling
 
-The classic UI keeps the existing launch command. `DUB_GPUS=2,3` creates two resident model pools and four lightweight video orchestration slots. Model stages use a FIFO queue; translation, lip-sync HTTP requests, and encoding do not hold an analysis GPU. Studio retains its workflow-level GPU allocation. Keep one HTTP server process.
+`DUB_JOBS_PER_GPU` defaults to 4 task slots per pipeline GPU (4 per group for `--sp-gpus`). `DUB_GPUS=2,3` creates two resident model pools and eight task slots. Model stages use a FIFO queue; translation, lip-sync HTTP requests, and encoding do not hold an analysis GPU. Studio retains its workflow-level GPU allocation. Keep one HTTP server process.
 
 Local Qwen3-TTS uses native microbatches of up to four lines with equal generation budgets. A completed microbatch releases the device to other videos. Sampling differs from serial generation; generation metadata records the batch seed, conditioning digest, size, and elapsed time. Partial retries replay the original batch membership and only write missing audio. Existing duration fitting, generation limits, and retry counts are preserved.
 

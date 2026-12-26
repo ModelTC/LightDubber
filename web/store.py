@@ -27,7 +27,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DUB_DATA_DIR", ROOT / "outputs/web")))
     config: Path = field(default_factory=lambda: Path(os.environ.get("DUB_CONFIG", ROOT / "config.local.json")))
     gpus: tuple[int, ...] = field(default_factory=lambda: tuple(int(value) for value in os.environ.get("DUB_GPUS", "0").split(",")))
-    jobs_per_gpu: int = field(default_factory=lambda: int(os.environ.get("DUB_JOBS_PER_GPU", "2")))
+    jobs_per_gpu: int = field(default_factory=lambda: int(os.environ.get("DUB_JOBS_PER_GPU", "4")))
     keep_final_only: bool = field(default_factory=lambda: os.getenv("DUB_KEEP_FINAL_ONLY") == "1")
     python: str = field(default_factory=lambda: os.environ.get("DUB_PYTHON", sys.executable))
     max_upload_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_UPLOAD_MB", "1024")) * 1024**2)

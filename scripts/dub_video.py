@@ -18,7 +18,7 @@ import requests
 
 
 def choose_worker(reservation=None, timeout=14400):
-    """Select a ready worker, optionally reserving an idle port for a local submission."""
+    """Select a ready worker, optionally reserving a free slot for a local submission."""
     base = int(os.getenv("DUB_PORT_BASE", "18320"))
     devices = os.getenv("DUB_GPUS", "0,1,2,3,4,5,6,7").split(",")
     urls = [f"http://127.0.0.1:{base + int(device)}" for device in devices]
@@ -32,7 +32,7 @@ def choose_worker(reservation=None, timeout=14400):
                 response.raise_for_status()
                 pool = response.json()
                 if pool["status"] == "ok":
-                    return pool["busy_workers"], url
+                    return pool["busy_workers"], url, pool.get("total_workers", 1)
         except requests.RequestException:
             pass
 
@@ -42,19 +42,18 @@ def choose_worker(reservation=None, timeout=14400):
             ready = [result for result in executor.map(probe, urls) if result is not None]
             if not ready:
                 raise RuntimeError("No ready GPU worker at " + ", ".join(urls))
+            ready.sort(key=lambda worker: worker[0])
             if reservation is None:
-                return min(ready, key=lambda pair: pair[0])[1]
-            for busy, url in ready:
-                if busy:
-                    continue
-                try:
-                    # Atomic across Linux clients, including the interval before the upload becomes a job.
-                    reservation.bind("\0lightdubber-submit:" + url)
-                except OSError as exc:
-                    if exc.errno == errno.EADDRINUSE:
-                        continue
-                    raise
-                return url
+                return ready[0][1]
+            for busy, url, total in ready:
+                for slot in range(busy, total):
+                    try:
+                        reservation.bind(f"\0lightdubber-submit:{url}:{slot}")
+                    except OSError as exc:
+                        if exc.errno == errno.EADDRINUSE:
+                            continue
+                        raise
+                    return url
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Timed out waiting for an idle GPU worker")
@@ -158,6 +157,8 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
         while job["status"] in ("queued", "running"):
             progress = (job["status"], job["stage"])
             if progress != stage:
+                if not api and job["status"] == "running":
+                    reservation.close()  # The job now counts towards busy_workers.
                 print(f"{job['progress']}%  {job['stage_label']}", flush=True)
                 stage = progress
             if time.monotonic() >= deadline:

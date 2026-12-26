@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from scripts import serve, serve_gpu
 from scripts.services import Services, exclusive_data
 from stages.checkpoints import FP8_MANIFEST, FP8_WEIGHTS
+from web.store import Settings
 
 
 class GpuLaunchTests(unittest.TestCase):
@@ -52,9 +53,12 @@ class GpuLaunchTests(unittest.TestCase):
                 serve.api_settings(translation_model="test")
 
     def test_worker_and_renderer_device_assignment(self):
-        for option, ids, backend in (("--gpu", "2", "qwen3tts"),
-                                     ("--sp-gpus", "7,6,5,4,3,2,1,0", "qwen3tts"),
-                                     ("--gpu", "2", "lightx2v")):
+        for option, ids, backend, overrides, jobs, low_vram in (
+            ("--gpu", "2", "qwen3tts", {}, 4, True),
+            ("--sp-gpus", "7,6,5,4,3,2,1,0", "qwen3tts", {}, 4, False),
+            ("--gpu", "0", "lightx2v", {}, 4, True),
+            ("--gpu", "2", "lightx2v", {"DUB_JOBS_PER_GPU": "2", "DUB_LOW_VRAM": "0"}, 2, False),
+        ):
             with self.subTest(ids=ids, backend=backend), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 template = json.loads((serve_gpu.ROOT / "config.example.json").read_text())
@@ -65,16 +69,16 @@ class GpuLaunchTests(unittest.TestCase):
                     model.mkdir()
                     (model / FP8_WEIGHTS).touch()
                     (model / FP8_MANIFEST).touch()
-                environment = dict(DUB_RUN_ROOT=tmp, DUB_FP8_DIR=tmp, DUB_PYTHON=sys.executable,
+                environment = dict(PATH=os.environ["PATH"], DUB_RUN_ROOT=tmp, DUB_FP8_DIR=tmp, DUB_PYTHON=sys.executable,
                                    TTS_PYTHON=sys.executable, TOKENHUB_API_KEY="test", DUB_PORT_BASE="18320",
                                    TBDUB_PORT_BASE="18441", LIGHTX2V_API_KEY="test-studio",
                                    LIGHTX2V_BASE_URL="https://studio.example.test")
                 if backend == "lightx2v":
                     environment["TTS_PYTHON"] = str(root / "no-local-tts")
-                flags = ["--low-vram"] if backend == "lightx2v" else []
+                environment.update(overrides)
                 group = ids.split(",")
                 data_root = root / "gpu-workers"
-                with patch.dict(os.environ, environment), patch.object(sys, "argv", ["serve_gpu", option, ids, "--tts-backend", backend, *flags]), \
+                with patch.dict(os.environ, environment, clear=True), patch.object(sys, "argv", ["serve_gpu", option, ids, "--tts-backend", backend]), \
                         patch.object(serve_gpu, "check_ports"), patch.object(serve_gpu, "Services") as services, \
                         patch.object(serve_gpu, "start_models") as renderer:
                     def assert_group_locked():
@@ -89,11 +93,14 @@ class GpuLaunchTests(unittest.TestCase):
                     finally:
                         os.umask(previous_umask)
 
+                shared = services.call_args.args[1]
                 env = services.return_value.start.call_args.kwargs["env"]
-                self.assertEqual((env["DUB_GPUS"], env["DUB_JOBS_PER_GPU"]), (group[0], "1"))
-                lock = services.call_args.args[1].get("DUB_VRAM_LOCK")
-                expected = Path(env["DUB_CONFIG"]).with_name("vram.lock")
-                self.assertEqual(lock, str(expected) if flags else None)
+                with patch.dict(os.environ, {**shared, **env}, clear=True):
+                    settings = Settings()
+                self.assertEqual(settings.gpus, (int(group[0]),))
+                self.assertEqual(settings.jobs_per_gpu, jobs)
+                expected = str(settings.config.with_name("vram.lock")) if low_vram else None
+                self.assertEqual(shared.get("DUB_VRAM_LOCK"), expected)
                 settings = json.loads(Path(env["DUB_CONFIG"]).read_text())
                 self.assertEqual(settings["tts_backend"], backend)
                 self.assertNotIn("LIGHTX2V_API_KEY", settings)

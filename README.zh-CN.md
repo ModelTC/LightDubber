@@ -144,10 +144,10 @@ Studio 默认使用本地模型，加 `--backend api` 即可调用云端翻译�
 
 在 LightDubber 根目录为 GPU 0–7 选择一种启动方式。切换前先停止当前服务。
 
-| 部署方式 | 视频并发数 | GPU 分工 | 启动命令 |
+| 部署方式 | 默认任务槽数 | GPU 分工 | 启动命令 |
 | --- | ---: | --- | --- |
-| 单卡一个 worker，共八个 | 8 | 每张卡运行自己任务的全部本地模型，业务端口为 18320–18327。 | `bash scripts/serve_gpus.sh` |
-| 八卡一个 worker | 1 | GPU 0 运行语音与人脸模型，TBDub 在 GPU 0–7 上做序列并行（SP），业务端口为 18320。 | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
+| 单卡一个 worker，共八个 | 32 | 每张卡运行自己任务的全部本地模型，业务端口为 18320–18327。 | `bash scripts/serve_gpus.sh` |
+| 八卡一个 worker | 4 | GPU 0 运行语音与人脸模型，TBDub 在 GPU 0–7 上做序列并行（SP），业务端口为 18320。 | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
 
 本机同时提交 8 条 2 秒短片，八个单卡 worker 共用 36.3 秒，八卡单 worker 用 202.7 秒。单独渲染一段 125 帧口型，单卡用时 10.11 秒，SP8 用时 8.45 秒。[测试条件与结果](docs/local-precision.md#八张-l40s-上的部署对照)
 

@@ -144,10 +144,10 @@ Each worker runs the full video pipeline in order. TokenHub translates the dialo
 
 Choose one layout for GPUs 0–7 and run its command from the LightDubber root. Stop the running layout before switching.
 
-| Layout | Concurrent videos | GPU allocation | Launch command |
+| Layout | Default job slots | GPU allocation | Launch command |
 | --- | ---: | --- | --- |
-| Eight single-GPU workers | 8 | Each worker runs all local stages on its own GPU. API ports 18320–18327. | `bash scripts/serve_gpus.sh` |
-| One eight-GPU worker | 1 | GPU 0 runs the speech and face models. TBDub uses sequence parallelism across GPUs 0–7. API port 18320. | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
+| Eight single-GPU workers | 32 | Each worker runs all local stages on its own GPU. API ports 18320–18327. | `bash scripts/serve_gpus.sh` |
+| One eight-GPU worker | 4 | GPU 0 runs the speech and face models. TBDub uses sequence parallelism across GPUs 0–7. API port 18320. | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
 
 On this PCIe L40S host, eight concurrent two-second videos finished in 36.3 s with eight independent workers and 202.7 s with one SP8 worker. For one 125-frame lip render, latency was 10.11 s on one GPU and 8.45 s with SP8. [Benchmark details](docs/local-precision.md#八张-l40s-上的部署对照)
 

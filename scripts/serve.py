@@ -91,6 +91,18 @@ def api_settings(*, translation_model=None):
                 tts_url=voice_url, tts_api_key_env="LIGHTX2V_API_KEY")
 
 
+def configure_vram(env, directory, enabled=None):
+    if enabled is None:
+        value = env.get("DUB_LOW_VRAM", "1")
+        if value not in ("0", "1"):
+            raise ValueError("DUB_LOW_VRAM must be 0 or 1")
+        enabled = value == "1"
+    if enabled:
+        env.setdefault("DUB_VRAM_LOCK", str(directory / "vram.lock"))
+    else:
+        env.pop("DUB_VRAM_LOCK", None)
+
+
 def service_environment(config):
     env = dict(os.environ)
     direct = {"localhost", "127.0.0.1", "::1"}
@@ -250,12 +262,15 @@ def main():
         directory = run_directory(run_root, args.mode)
         path = directory / "config.json"
         path.write_text(json.dumps(config, indent=2) + "\n")
+        gpus = os.getenv("DUB_GPUS", "2")
+        if len(workers) == 1 and workers[0][0] == gpus.strip():
+            configure_vram(env, directory)
         services = Services(directory, env)
         page = "/studio" if studio else "/"
         try:
             if workers:
                 start_models(services, config, backend, workers, checkout, timeout)
-            env = dict(DUB_CONFIG=str(path), DUB_DATA_DIR=str(data), DUB_GPUS=os.getenv("DUB_GPUS", "2"), PORT=str(port))
+            env = dict(DUB_CONFIG=str(path), DUB_DATA_DIR=str(data), DUB_GPUS=gpus, PORT=str(port))
             app = "studio.server:create_app" if studio else "web.server:create_app"
             command = [python, "-m", "uvicorn", app, "--factory", "--host", os.getenv("HOST", "127.0.0.1"), "--port", str(port),
                        "--workers", "1", "--timeout-keep-alive", "15", "--no-access-log",

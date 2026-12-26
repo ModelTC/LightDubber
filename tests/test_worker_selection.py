@@ -35,6 +35,23 @@ class WorkerSelectionTests(unittest.TestCase):
         claims[3].close()
         self.assertEqual(choose_worker(ninth, timeout=0), assigned[3])
 
+    def test_one_gpu_reserves_each_slot_until_released(self):
+        url = next(iter(self.status))
+        self.status[url]["total_workers"] = 4
+        with patch.dict(os.environ, DUB_GPUS="0"):
+            claims = [self.claim() for _ in range(4)]
+            for claim in claims:
+                self.assertEqual(choose_worker(claim, timeout=0), url)
+            waiting = self.claim()
+            with self.assertRaises(TimeoutError):
+                choose_worker(waiting, timeout=0)
+            claims[1].close()
+            self.assertEqual(choose_worker(waiting, timeout=0), url)
+            self.status[url]["busy_workers"] = 4
+            waiting.close()
+            with self.assertRaises(TimeoutError):
+                choose_worker(self.claim(), timeout=0)
+
     def test_skips_warming_and_busy_workers(self):
         urls = list(self.status)
         for url in urls[:-1]:

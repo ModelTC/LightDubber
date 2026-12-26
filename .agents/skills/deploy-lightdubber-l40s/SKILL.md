@@ -5,12 +5,12 @@ description: 在 Linux 的八张 NVIDIA L40S 上部署或更新 LightDubber 译�
 
 # 在八张 L40S 上部署 LightDubber
 
-每个 worker 负责一个视频，依次执行预处理、语音识别、说话人定位、对白分离、翻译与本地配音、口型渲染和合成。两种拓扑共用模型目录、HTTP 接口和客户端。
+每个服务默认有 4 个任务槽，可用 `DUB_JOBS_PER_GPU` 调整。单卡默认开启低显存模式，设置 `DUB_LOW_VRAM=0` 可关闭。每个视频依次执行预处理、语音识别、说话人定位、对白分离、翻译与本地配音、口型渲染和合成。两种拓扑共用模型目录、HTTP 接口和客户端。
 
-| 部署方式 | 同时处理的视频 | 业务端口（使用卡 0–7） | 口型渲染 |
+| 部署方式 | 默认任务槽数 | 业务端口（使用卡 0–7） | 口型渲染 |
 | --- | ---: | --- | --- |
-| 8 个单卡 worker | 8 | 18320–18327 | 每条视频在自己的卡上顺序处理各窗口 |
-| 1 个八卡 SP worker | 1 | 18320 | 八卡协同处理同一个 TBDub 窗口，窗口之间依次传递运动状态 |
+| 8 个单卡 worker | 32 | 18320–18327 | 每条视频在自己的卡上顺序处理各窗口 |
+| 1 个八卡 SP worker | 4 | 18320 | 八卡协同处理同一个 TBDub 窗口，窗口之间依次传递运动状态 |
 
 **拓扑选择。** 批量译制优先用八个单卡 worker。本机同时投递 8 条 2 秒视频，全部完成耗时 36.32 秒，SP8 为 202.74 秒。当单段口型延迟优先且八卡空闲时可选 SP8，固定 125 帧口型请求从 10.11 秒降至 8.45 秒。11.2 秒整片的单卡与 SP8 端到端耗时分别为 74.56 秒和 76.68 秒。[测试输入、计时范围与精度](../../../docs/local-precision.md#八张-l40s-上的部署对照)
 
@@ -133,7 +133,7 @@ export DUB_GPUS=0
 
 `--sp-gpus` 的第一张卡承载业务流水线，包括识别、分离、人物定位和本地 Qwen3-TTS。TBDub 通过 torchrun 启动 8 个 rank，24 个注意力头使用 Ulysses 序列并行，PCIe 卡间采用 FP8 all-to-all。最终 VAE 解码和成片写入由主 rank 完成。此时客户端设置 `DUB_GPUS=0`，只探测一个业务端口。若显式指定 `--api http://127.0.0.1:18320`，多条请求会进入这一个服务的队列。
 
-首次模型加载、图捕获和编译需要时间。在另一个终端进入同一环境的 LightDubber 根目录，沿用相同的 `DUB_GPUS` 与 `DUB_PORT_BASE` 设置。检查所选卡，全部返回 `ok`、各有一个就绪 worker 后再提交。
+首次模型加载、图捕获和编译需要时间。在另一个终端进入同一环境的 LightDubber 根目录，沿用相同的 `DUB_GPUS` 与 `DUB_PORT_BASE` 设置。检查所选卡，全部返回 `ok`、所有任务槽就绪 后再提交。
 
 ```bash
 .venv/bin/python - <<'PY'
@@ -147,7 +147,7 @@ for gpu in map(int, os.getenv("DUB_GPUS", "0,1,2,3,4,5,6,7").split(",")):
         h = json.load(response)
     print(gpu, base + gpu, h["status"], h["ready_workers"], h["busy_workers"])
     assert h["status"] == "ok" and h["model_gpus"] == [gpu]
-    assert h["total_workers"] == h["ready_workers"] == 1
+    assert h["total_workers"] == h["ready_workers"] == int(os.getenv("DUB_JOBS_PER_GPU", "4"))
 PY
 ```
 
@@ -164,7 +164,7 @@ PY
 
 本机测试可将 `--source` 换成 `../翻译测试case/3af56437-33ba-4fb9-b24e-eee2d33f666f-output_video.mp4`，用 `--target-language ja` 生成日语配音和口型。
 
-多视频可直接用同一客户端函数并发提交。以下示例将 `inputs/` 下的 MP4 译成英语，每个输入各用一个结果目录，最多同时处理八个。同一 Linux 网络命名空间中的自动提交会先独占一个空闲端口的提交名额，再上传视频。全部占用时，新调用等待有卡空闲，选卡和等待任务完成共用 `--timeout` 的预算，默认 14,400 秒。如果所有端口都未就绪，先按上一节检查服务。
+多视频可直接用同一客户端函数并发提交。以下示例将 `inputs/` 下的 MP4 译成英语，每个输入各用一个结果目录，最多同时处理八个。同一 Linux 网络命名空间中的自动提交会先预留一个空闲任务槽，再上传视频。全部占用时，新调用等待任务槽释放，选卡和等待任务完成共用 `--timeout` 的预算，默认 14,400 秒。如果所有端口都未就绪，先按上一节检查服务。
 
 ```bash
 .venv/bin/python - <<'PY'

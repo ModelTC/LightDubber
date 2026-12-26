@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.configure import ROOT, configure
-from scripts.serve import (TOKENHUB, api_settings, executable, healthy, key, path_setting, port_url, run_directory,
+from scripts.serve import (TOKENHUB, api_settings, configure_vram, executable, healthy, key, path_setting, port_url, run_directory,
                            sample_translation, service_environment, start_models, terminate)
 from scripts.services import Services, check_ports, exclusive_data
 from stages.checkpoints import FP8_WEIGHTS, is_packed
@@ -35,7 +35,8 @@ def main():
     parser.add_argument("--tts-backend", choices=("qwen3tts", "lightx2v"), default="qwen3tts")
     parser.add_argument("--key-file", type=Path, default=ROOT.parent / "key")
     parser.add_argument("--check-translation", action="store_true")
-    parser.add_argument("--low-vram", action="store_true", help="Share one GPU between SAM and TBDub")
+    parser.add_argument("--low-vram", action=argparse.BooleanOptionalAction,
+                        help="Share one GPU between SAM and TBDub (default on for --gpu, DUB_LOW_VRAM=0 to disable)")
     args = parser.parse_args()
     if args.low_vram and args.sp_gpus:
         parser.error("--low-vram requires a single --gpu")
@@ -122,8 +123,7 @@ def main():
         lock_fds = tuple(locks.enter_context(exclusive_data(root / f"gpu{device}" / "data"))
                          for device in sorted(gpus))
         directory = run_directory(root, f"gpu{gpu}")
-        if args.low_vram:
-            env["DUB_VRAM_LOCK"] = str(directory / "vram.lock")
+        configure_vram(env, directory, False if args.sp_gpus else args.low_vram)
         config_path = directory / "config.json"
         config_path.write_text(json.dumps(config, indent=2) + "\n")
         if args.sp_gpus:
@@ -137,7 +137,7 @@ def main():
                                    "--host", os.getenv("HOST", "127.0.0.1"), "--port", str(port),
                                    "--workers", "1", "--no-access-log"], pass_fds=lock_fds,
                            env=dict(DUB_CONFIG=str(config_path), DUB_DATA_DIR=str(data), DUB_GPUS=str(gpu),
-                                    DUB_PYTHON=python, DUB_JOBS_PER_GPU="1", DUB_KEEP_FINAL_ONLY="1",
+                                    DUB_PYTHON=python, DUB_KEEP_FINAL_ONLY="1",
                                     **secrets))
             services.ready("web", port_url(port) + "/healthz", healthy, timeout)
             print(f"Worker ready at {port_url(port)} (pipeline GPU {gpu}, TBDub GPUs {gpu_ids})", flush=True)
