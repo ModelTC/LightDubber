@@ -1,6 +1,7 @@
 """Process-local model ownership for an explicitly enabled resident worker."""
 
 import os
+import time
 from contextlib import contextmanager
 from threading import RLock
 
@@ -61,7 +62,15 @@ def sam_device(model, device):
         torch.cuda.empty_cache()
 
     with open(path, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + 1800
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+        else:
+            raise TimeoutError(f"Timed out waiting for VRAM lock {lock.name}")
         try:
             move(parked, "cpu")
             model.transformer.to(device, non_blocking=True)

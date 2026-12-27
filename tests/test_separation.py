@@ -33,6 +33,15 @@ from stages.separation.models.sam_audio import SAMAudio, SAMAudioProcessor
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_separation_waits_for_renderer(self):
+        sam = SimpleNamespace(transformer=torch.nn.Identity())
+        with tempfile.NamedTemporaryFile() as lock, patch.dict(os.environ, DUB_VRAM_LOCK=lock.name), \
+                patch("fcntl.flock", side_effect=[BlockingIOError, None]) as acquire, \
+                patch("time.sleep") as wait, patch.object(torch.cuda, "synchronize"), patch.object(torch.cuda, "empty_cache"):
+            with models.sam_device(sam, "cuda:0"):
+                wait.assert_called_once_with(0.1)
+                self.assertEqual(acquire.call_args.args[1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_failed_separation_restores_asr_and_releases_renderer(self):
         moves = []
 
