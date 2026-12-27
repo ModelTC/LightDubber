@@ -13,7 +13,7 @@ from stages.recognition.mixed_language import split_dialogue_languages
 from stages.speakers.utils import write_json
 
 SPEAKER_TURN_MERGE_POLICY = "continuous_same_speaker_v6"
-VISUAL_BINDING_POLICY = "word_anchored_visual_v13_independent_voice_conflicts"
+VISUAL_BINDING_POLICY = "word_anchored_visual_v14_cross_shot_fallback"
 NONLINGUISTIC_CALL = re.compile(
     r"(?:汪{2,}|喵{2,}|咩{2,}|呱{2,}|嘎{2,}|嗷{2,}|哈{2,}|呵{2,}|咳{2,}|"
     r"(?:woof){2,}|(?:meow){2,}|(?:ha){2,}|(?:cough){2,})"
@@ -217,15 +217,16 @@ def bind_cross_shot_turn(turn, shot_intervals, frames, fps, speakers, eligible_p
             if anchor is not None:
                 piece.update(visual_person_id=person, visual_assignment="global_voice_local_visual_anchor",
                              binding_recoveries=[{"reference": reference, "anchor": anchor}])
-                break
-        return piece
+                return piece
 
     ranked = turn["evidence"]
     if ranked:
         top = ranked[0]
         runner_up = ranked[1]["support"] if len(ranked) > 1 else 0.
         if (top["frame_coverage"] >= .25 and top["positive_fraction"] >= .6 and
-                top["support"] - runner_up >= .25 and top["support"] >= 2 * runner_up):
+                top["support"] - runner_up >= .25 and top["support"] >= 2 * runner_up and
+                (reference is None or any(sustained_visual_anchor(shot, top["person_id"], frames, fps)
+                                          for shot in shot_intervals))):
             piece.update(visual_person_id=top["person_id"], visual_assignment="cross_shot_dominant_face")
     return piece
 
