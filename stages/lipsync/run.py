@@ -19,6 +19,7 @@ from stages.lipsync.geometry import (
     blend_crop_video_with_ref,
     crop_and_resize_frames,
     paste_video_back,
+    paste_video_delta,
 )
 
 
@@ -58,10 +59,12 @@ def render_job(job, frames, client, output):
     generated, task_id = client.generate(crops, job["drive_audio_path"], directory)
     if any(frame.size != (512, 512) for frame in generated):
         raise ValueError("TBDub returned a different crop size")
-    # Color correction is done once in LightX2V; these are the native spatial edge masks.
-    generated = blend_crop_video_with_ref(generated, crops, 1)
     regions_only = os.environ.get("DUB_KEEP_FINAL_ONLY") == "1"
-    pasted = paste_video_back(generated, frames, boxes, regions_only=regions_only)
+    if os.environ.get("DUB_ADAPTIVE_PASTE") == "1":
+        pasted = paste_video_delta(generated, frames, boxes, directory / "generated.paste.npz", regions_only=regions_only)
+    else:
+        generated = blend_crop_video_with_ref(generated, crops, 1)
+        pasted = paste_video_back(generated, frames, boxes, regions_only=regions_only)
     for index, frame in enumerate(pasted):
         frame.save(directory / f"{index:06d}.png", compress_level=1)
     records = [{**record, "bbox": box} for record, box in zip(job["roi_records"], boxes)]
@@ -96,8 +99,9 @@ def render_plan(plan, output, pool):
     if plan["fps"] != 25:
         raise ValueError("TBDub requires a shared 25 FPS timeline")
     manifest_path = output / "render_manifest.json"
+    renderer = "lightx2v_tbdub_adaptive_v1" if os.environ.get("DUB_ADAPTIVE_PASTE") == "1" else "lightx2v_tbdub_v1"
     request = {"plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
-               "server_url": list(pool.urls) if len(pool.urls) > 1 else pool.urls[0], "renderer": "lightx2v_tbdub_v1"}
+               "server_url": list(pool.urls) if len(pool.urls) > 1 else pool.urls[0], "renderer": renderer}
     manifest = restore_manifest(plan, manifest_path, request)
     finished = {job["id"]: job for job in manifest["jobs"] if completed_result(job)}
     jobs = plan["jobs"]
@@ -133,7 +137,7 @@ def render_plan(plan, output, pool):
                     manifest["jobs"] = [finished[j["id"]] for j in jobs if j["id"] in finished]
                     write_json(manifest_path, manifest)
                     if result["regions_only"]:
-                        for name in ("input.mp4", "generated.mp4"):
+                        for name in ("input.mp4", "generated.mp4", "generated.paste.npz"):
                             (Path(result["frame_directory"]) / name).unlink(missing_ok=True)
             finally:
                 stop.set()
