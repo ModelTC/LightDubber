@@ -197,7 +197,7 @@ class SpeechCacheTests(unittest.TestCase):
         other = {**first, "id": "u1", "text": "a different turn", "manual_translation": True}
         edit = {"id": "u0", "segment_index": 0, "text": "She left.", "reason": "meaning"}
         args = [first, other], self.references, {}, self.args, self.output
-        with patch("stages.speech.review.Translator") as factory:
+        with patch("stages.speech.review.create_translator") as factory:
             client = factory.return_value
             client.side_effect = [json.dumps({"edits": [{**edit, "id": "u1"}]}), json.dumps({"edits": [edit]})]
             rows, summary = speech.review_fitted_dialogue(*args)
@@ -215,7 +215,7 @@ class SpeechCacheTests(unittest.TestCase):
     def test_rewrite_prompt_includes_prior_takes_and_context(self):
         other = {**self.record, "id": "u1", "text": "another turn"}
         attempts = {"u0": [{"text": "same words", "takes_seconds": [2.0]}]}
-        with patch.object(speech, "Translator") as factory:
+        with patch.object(speech, "create_translator") as factory:
             client = factory.return_value
             client.return_value = "Short."
             row = speech.retry_translation_one(self.record, attempts=attempts, conversation=[other, self.record],
@@ -245,7 +245,7 @@ class SpeechCacheTests(unittest.TestCase):
     def test_unclear_source_keeps_the_translation_and_flags_the_segment(self):
         item = self.initial()
         issue = {"id": "u0", "segment_index": 0, "reason": "source_unclear"}
-        with patch("stages.speech.review.Translator") as factory:
+        with patch("stages.speech.review.create_translator") as factory:
             factory.return_value.return_value = json.dumps({"edits": [], "source_issues": [issue]})
             rows, summary = speech.review_fitted_dialogue([item], self.references, {}, self.args, self.output)
         self.assertEqual(rows, [item])
@@ -254,7 +254,7 @@ class SpeechCacheTests(unittest.TestCase):
         self.assertEqual(len(self.backend.calls), 1)
 
     def test_unchanged_translation_stops_and_resumes(self):
-        with patch.object(speech, "Translator") as factory:
+        with patch.object(speech, "create_translator") as factory:
             client = factory.return_value
             client.return_value = "same words"
             row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)
@@ -267,7 +267,7 @@ class SpeechCacheTests(unittest.TestCase):
 
     def test_changed_text_without_duration_gain_keeps_previous(self):
         self.backend.durations["Longer."] = 2.5
-        with patch.object(speech, "Translator") as factory:
+        with patch.object(speech, "create_translator") as factory:
             factory.return_value.return_value = "Longer."
             row, = speech.fit_dialogue([self.record], self.references, self.args, self.output,
                                         tts_takes=1, translation_versions=2)
@@ -287,7 +287,7 @@ class SpeechCacheTests(unittest.TestCase):
         with (
             patch.object(speech, "speaking_windows", side_effect=lambda *_: [self.record]),
             patch.object(speech, "voice_references", return_value=self.references),
-            patch("stages.speech.review.Translator") as factory,
+            patch("stages.speech.review.create_translator") as factory,
         ):
             factory.return_value.return_value = '{"edits": [], "source_issues": []}'
             original = speech.run_stage(**vars(self.args))
@@ -308,7 +308,7 @@ class SpeechCacheTests(unittest.TestCase):
 
     def test_interrupted_fit_reuses_measured_audio_and_rewrite_on_resume(self):
         self.backend.durations["Short."] = 1.5
-        with patch.object(speech, "Translator") as factory:
+        with patch.object(speech, "create_translator") as factory:
             client = factory.return_value
             client.side_effect = ["Short.", ConnectionError("interrupted"), "Short."]
             with self.assertRaisesRegex(ConnectionError, "interrupted"):
@@ -322,7 +322,7 @@ class SpeechCacheTests(unittest.TestCase):
 
     def test_improvement_continues_until_unchanged(self):
         self.backend.durations["Short."] = 1.5
-        with patch.object(speech, "Translator") as factory:
+        with patch.object(speech, "create_translator") as factory:
             client = factory.return_value
             client.return_value = "Short."
             row, = speech.fit_dialogue([self.record], self.references, self.args, self.output)

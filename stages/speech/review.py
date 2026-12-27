@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from runtime.clients import API_ATTEMPTS, Translator
+from runtime.clients import API_ATTEMPTS, create_translator
 from runtime.languages import language_name
 from runtime.utils import write_json
 from stages.recognition.utils import transcript_language
@@ -205,14 +205,8 @@ def request_dialogue_review(payload, config, directory):
     prompt, system = dialogue_review_prompts(payload)
     # The single-line client's default output limit is too small for a complete script.
     size = sum(len(" ".join(row["translated_segments"])) for row in payload["dialogue"])
-    options = dict(config.translation_options)
-    budget_key = "max_completion_tokens" if "max_completion_tokens" in options else "max_tokens"
-    other_budget = "max_tokens" if budget_key == "max_completion_tokens" else "max_completion_tokens"
-    options.pop(other_budget, None)
-    options[budget_key] = max(2048, size * 2 + 128 * len(payload["dialogue"]), options.get(budget_key, 0))
-    translator = Translator(config.translation_url, config.translation_model,
-                            config.translation_api_key_env, config.translation_backend, options)
-    translator.options.pop(other_budget, None)
+    budget = max(2048, size * 2 + 128 * len(payload["dialogue"]))
+    translator = create_translator(config, min_tokens=budget)
     feedback = ""
     try:
         for attempt in range(1, API_ATTEMPTS + 1):

@@ -7,6 +7,7 @@ import re
 import time
 import wave
 from email.utils import parsedate_to_datetime
+from importlib import import_module
 from urllib.parse import urlsplit
 
 import requests
@@ -120,6 +121,19 @@ def request_api(send, url, operation, *, attempts=API_ATTEMPTS, retry_statuses=A
         logger.warning("%s (%s) retry %d/%d after %s in %.1fs", operation, urlsplit(url).hostname or "API",
                        attempt, retry_limit - 1, failure, wait)
         time.sleep(wait)
+
+
+def create_translator(config, *, min_tokens=None):
+    if getattr(config, "dubbing_adapter", ""):
+        return import_module(config.dubbing_adapter).Translator(config, min_tokens)
+    client = Translator(config.translation_url, config.translation_model,
+                        config.translation_api_key_env, config.translation_backend, config.translation_options)
+    if min_tokens:
+        key = "max_completion_tokens" if "max_completion_tokens" in client.options else "max_tokens"
+        if key == "max_completion_tokens":
+            client.options.pop("max_tokens", None)
+        client.options[key] = max(min_tokens, client.options.get(key, 0))
+    return client
 
 
 class Translator:

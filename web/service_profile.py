@@ -9,7 +9,8 @@ PROFILE_LABEL = "视频翻译"
 
 
 def model_list(config):
-    translation = {"lightllm": "LightLLM", "vllm": "vLLM", "openai_compatible": "API"}[config["translation_backend"]]
+    translation = {"lightllm": "LightLLM", "vllm": "vLLM", "openai_compatible": "API",
+                   "adapter": "Adapter"}[config["translation_backend"]]
     tts = {"qwen3tts": "Qwen3-TTS 1.7B Base", "lightx2v": "Fish Audio S2 Pro · LightX2V API",
            "openai_compatible": f"{config['tts_model']} · API"}[config["tts_backend"]]
     return [{"stage": stage, "name": name} for stage, name in (

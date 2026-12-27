@@ -69,7 +69,7 @@ class SpeechFitReuseTests(unittest.TestCase):
                                  translation_backend="", translation_options={}, source_language="en", target_language="ja")
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(speech, "Translator"),
+            patch.object(speech, "create_translator"),
             patch.object(speech, "retry_translation_prompt", return_value="prompt"),
             patch.object(speech, "translation_system_prompt", return_value="system"),
             patch.object(speech, "ask_translator", return_value="response"),

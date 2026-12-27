@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 from runtime.utils import file_signature as signature, write_json
-from runtime.clients import Translator
+from runtime.clients import create_translator
 from runtime.execution import call_function
 
 from stages.speakers.bind import words_text
@@ -382,8 +382,7 @@ def parse_translation(record, response, output):
 
 
 def translate_one(record, *, conversation, config, output):
-    translator = Translator(config.translation_url, config.translation_model,
-                            config.translation_api_key_env, config.translation_backend, config.translation_options)
+    translator = create_translator(config)
     try:
         language = record.get("source_language") or config.source_language
         prompt = timed_translation_prompt(record, conversation, language, config.target_language)
@@ -682,8 +681,7 @@ def retry_translation_one(row, *, attempts, conversation, config, output, versio
     checkpoint = output / "items" / f"{row['id']}.json"
     if checkpoint.is_file():
         return json.loads(checkpoint.read_text())
-    translator = Translator(config.translation_url, config.translation_model,
-                            config.translation_api_key_env, config.translation_backend, config.translation_options)
+    translator = create_translator(config)
     try:
         language = row.get("source_language") or config.source_language
         prompt = retry_translation_prompt(row, conversation, language, config.target_language, attempts[row["id"]])
