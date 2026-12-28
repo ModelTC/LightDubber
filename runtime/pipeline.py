@@ -272,6 +272,14 @@ class Pipeline:
             accepted = set(read_json(p.audio_mix)["metadata"]["accepted_replacement_ids"])
             if required - accepted:
                 raise RuntimeError(f"Mix did not replace every dialogue: {sorted(required - accepted)}")
+        if (p.root.parent / "translate-only").exists():
+            self.state.update(status="translated")
+            self.save_state()
+            return
+        self.finish(source_plan, dialogue)
+
+    def finish(self, source_plan, dialogue):
+        c, p = self.config, self.paths
         if not c.get("sync_lips", True):
             source = read_json(source_plan)
             timeline = {key: source[key] for key in ("source_video", "fps", "frames")}
@@ -372,12 +380,14 @@ class Pipeline:
             source_plan = self.paths.timed_plan
         dialogue, rows = self.speak(source_plan, separated, language)
         self.render(source_plan, manifest, dialogue, rows, duration)
-        return True
+        return self.state["status"] != "translated"
 
     def run(self):
         try:
             if self.config["output_mode"] == "lipsync":
                 self.lipsync()
+            elif (self.paths.root.parent / "finish-only").exists():
+                self.finish(self.paths.timed_plan, self.paths.dialogue)
             elif not self.dub():
                 return
             self.compose()

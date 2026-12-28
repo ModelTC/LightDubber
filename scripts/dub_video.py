@@ -60,7 +60,7 @@ def choose_worker(reservation=None, timeout=14400):
             time.sleep(min(2, remaining))
 
 
-def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None, dubbing_input=None):
+def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None, dubbing_input=None, attempt=0, progress_file=None, dub_stage=None):
     if output_mode not in ("dubbing", "lipsync"):
         raise ValueError(f"Unknown output mode {output_mode!r}")
     source, output = Path(source), Path(output)
@@ -105,6 +105,10 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                 raise RuntimeError(f"{method} {path}: HTTP {response.status_code} {response.text[:400]}")
             return response
 
+        if dub_stage == "finish" and not state.get("job_id"):
+            raise RuntimeError("Missing translation receipt")
+        if attempt < state.get("attempt", 0):
+            raise RuntimeError("Stale dubbing attempt")
         if state.get("cookie"):
             session.headers["Cookie"] = "dub_session=" + state["cookie"]
         info = request("GET", "/api/bootstrap").json()
@@ -112,7 +116,17 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
             cookie = session.cookies.get("dub_session")
             if state.get("cookie") and cookie != state["cookie"]:
                 raise RuntimeError("Upstream session expired; refusing to resubmit")
-            persist(api=url, cookie=cookie, csrf=info["csrf_token"], request_id=request_id)
+            # A new session gives a confirmed failed job a fresh upstream ID.
+            # Lease recovery and ambiguous submissions must keep the original session.
+            if dub_stage != "finish" and state.get("job_id") and attempt > state.get("attempt", 0):
+                previous = request("GET", "/api/jobs/" + state["job_id"]).json()
+                if previous["status"] in ("failed", "canceled"):
+                    state.clear()
+                    session.headers.pop("Cookie", None)
+                    session.cookies.clear()
+                    info = request("GET", "/api/bootstrap").json()
+                    cookie = session.cookies["dub_session"]
+            persist(api=url, cookie=cookie, csrf=info["csrf_token"], request_id=request_id, attempt=attempt)
         targets = [entry["code"] for entry in info["languages"]]
         if output_mode == "dubbing" and target_language not in targets:
             raise ValueError(f"Unsupported dubbing target {target_language!r}. Available languages: {', '.join(targets)}")
@@ -133,6 +147,10 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
 
         if state.get("job_id"):
             job = request("GET", "/api/jobs/" + state["job_id"]).json()
+            if dub_stage == "finish" and (job["status"] == "translated" or
+                    job["status"] in ("failed", "canceled") and attempt > state.get("finish_attempt", 0)):
+                job = request("POST", "/api/jobs/" + job["id"] + "/continue").json()
+                persist(finish_attempt=attempt)
         else:
             submission = state.get("submission")
             if submission is None:
@@ -144,7 +162,7 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                 if request_id:
                     submission["request_id"] = request_id
                 persist(submission=submission)
-            headers = {}
+            headers = {"X-Dub-Stage": dub_stage} if dub_stage else {}
             if dubbing_input:
                 submission = {**submission, "dubbing_input": dubbing_input}
                 headers["Authorization"] = "Bearer " + os.environ["LIGHTDUBBER_JOB_TOKEN"]
@@ -161,12 +179,16 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                     reservation.close()  # The job now counts towards busy_workers.
                 print(f"{job['progress']}%  {job['stage_label']}", flush=True)
                 stage = progress
+                if progress_file:
+                    progress_file.write_text(job["stage"] or job["status"])
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Job {job['id']} is still {job['status']}")
             time.sleep(2)
             job = request("GET", "/api/jobs/" + job["id"]).json()
         if not receipt:
             reservation.close()
+        if dub_stage == "translate" and job["status"] in ("translated", "succeeded"):
+            return job["id"]
         if job["status"] != "succeeded":
             raise RuntimeError(f"Job {job['id']} {job['status']}: {job['error']}")
         result_file = job["result_video_file"]
@@ -194,6 +216,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--request-id")
+    parser.add_argument("--dub-stage", choices=("translate", "finish"))
+    parser.add_argument("--progress-file", type=Path, help="Publish the current processing stage")
+    parser.add_argument("--attempt", type=int, default=0, help="Explicit retry number for a saved receipt")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--target-language", help="Target language code, e.g. en or ja")
     parser.add_argument("--output-mode", choices=("dubbing", "lipsync"), default="dubbing")

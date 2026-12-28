@@ -287,3 +287,30 @@ class RetentionTests(unittest.TestCase):
         pipeline = Pipeline(args, execute=execute)
         self.assertEqual(pipeline.analyze(), {"analysis": "done"})
         self.assertEqual(len(calls), 5)
+
+    def test_resume_after_translation_and_failed_lipsync(self):
+        job_id = self.submit()
+        root = self.store.output(job_id).parent
+        root.mkdir(exist_ok=True)
+        (root / "translate-only").touch()
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE jobs SET status='translated', dubbing_input='speech' WHERE id=?", (job_id,))
+        path = f"/api/jobs/{job_id}/continue"
+        with TestClient(self.app) as other:
+            other.headers["X-CSRF-Token"] = other.get("/api/bootstrap").json()["csrf_token"]
+            self.assertEqual(other.post(path).status_code, 404)
+        for _ in range(2):
+            self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertTrue((root / "finish-only").exists())
+        (root / ".cancel").touch()
+        self.worker.cancel(job_id, self.store.job(job_id)["owner"])
+        self.store.recover_cleanup()
+        self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertFalse((root / ".cancel").exists())
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (job_id,))
+        self.store.release_files(job_id)
+        self.store.recover_cleanup()
+        self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertEqual(self.worker.claim(0)["id"], job_id)
+        self.assertIsNone(self.worker.claim(0))

@@ -34,7 +34,7 @@ def run(config_path, gpu):
                     raise RuntimeError("Resident model configuration changed; restart the service")
                 inputs = output.parent / "dubbing-input"
                 external = request.get("dubbing_input") == "soundtrack"
-                if request.get("dubbing_input") and not inputs.is_dir():
+                if request.get("dubbing_input") and not inputs.is_dir() and not (output.parent / "finish-only").is_file():
                     raise RuntimeError("Missing dubbing inputs")
                 arguments = SimpleNamespace(source=request["source"], output=str(output), config=str(config_path),
                     source_filename=request.get("source_filename"), keep_final_only=request.get("keep_final_only", False),

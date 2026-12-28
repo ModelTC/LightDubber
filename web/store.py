@@ -143,6 +143,21 @@ class Store:
     def release_inputs(self, job_id):
         remove_owned_path(self.output(job_id).parent / "dubbing-input")
 
+    def expire_translations(self):
+        now = time.time()
+        if now - getattr(self, "_last_expiry", 0) < 300:
+            return
+        self._last_expiry = now
+        with self.connection(write=True) as db:
+            rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "
+                              "WHERE j.status IN ('translated','failed','canceled') AND j.dubbing_input='speech' "
+                              "AND j.updated_at<? AND u.status!='released'", (now - 86400,)).fetchall()
+            for row in rows:
+                db.execute("UPDATE jobs SET status='failed' WHERE id=? AND status='translated'", (row["id"],))
+                (self.output(row["id"]).parent / "finish-only").unlink(missing_ok=True)
+        for row in rows:
+            self.release_files(row["id"])
+
     def release_files(self, job_id):
         """Reclaim a terminal compact job. Its database summary is committed before any unlink."""
         row = self.job(job_id)
@@ -151,6 +166,8 @@ class Store:
         output = self.output(job_id)
         if row["dubbing_input"]:
             self.release_inputs(job_id)
+        if row["status"] != "succeeded" and (output.parent / "finish-only").exists():
+            return
         if row["delivery"] is None or row["upload_status"] == "released":
             return
         succeeded = row["status"] == "succeeded"
@@ -198,7 +215,7 @@ class Store:
         for marker in (self.settings.data_dir / "jobs").glob("*/dubbing-input"):
             with self.connection() as db:
                 row = db.execute("SELECT status FROM jobs WHERE id=?", (marker.parent.name,)).fetchone()
-                if row is None or row["status"] in ("succeeded", "failed", "canceled"):
+                if row is None or row["status"] in ("translated", "succeeded", "failed", "canceled"):
                     remove_owned_path(marker)
         with self.connection() as db:
             rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "

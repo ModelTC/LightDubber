@@ -266,7 +266,7 @@ class Worker:
         with self.process_lock:
             process = next((self.processes[slot] for slot, active in self.active_jobs.items() if active == job_id), None)
             with self.store.connection(write=True) as db:
-                changed = db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND status IN ('queued','running')", (time.time(), job_id)).rowcount
+                changed = db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND status IN ('queued','running','translated')", (time.time(), job_id)).rowcount
                 if not changed:
                     return
                 if row["delivery"] is not None and process is not None:
@@ -334,6 +334,15 @@ class Worker:
         output = self.store.output(job_id)
         state, report = read_json(output / "run.json"), read_json(output / "report.json")
         video = output / result_video_name(row, state)
+        if result["ok"] and state.get("status") == "translated":
+            with self.process_lock:
+                with self.store.connection(write=True) as db:
+                    db.execute("UPDATE jobs SET status='translated', updated_at=? WHERE id=? AND status='running'",
+                               (time.time(), job_id))
+                self.active_jobs.pop(slot, None)
+            self.store.release_inputs(job_id)
+            self.store.release_files(job_id)
+            return
         success = result["ok"] and video.is_file() and video.stat().st_size > 0 and report.get("status") == "complete"
         delivery = row["delivery"]
         if delivery is not None and success:
@@ -387,6 +396,8 @@ class Worker:
                     warmed = True
                     while not self.stop.is_set():
                         self.wakeup.clear()
+                        if slot == 0:
+                            self.store.expire_translations()
                         row = self.claim(slot)
                         if row is None:
                             self.wakeup.wait(1)
@@ -561,6 +572,8 @@ def create_app(settings=None, start_worker=True):
                 inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
                 try:
                     adapter.prepare(config, body, request.headers, store.upload_path(body.upload_id), inputs)
+                    if body.dubbing_input == "speech" and request.headers.get("X-Dub-Stage") == "translate":
+                        (inputs.parent / "translate-only").touch()
                 except Exception:
                     store.release_inputs(job_id)
                     raise
@@ -578,6 +591,27 @@ def create_app(settings=None, start_worker=True):
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str, request: Request):
         return public_job(store.job(job_id, store.session(request)))
+
+    @app.post("/api/jobs/{job_id}/continue")
+    def continue_job(job_id: str, request: Request):
+        owner = store.session(request, mutate=True)
+        store.job(job_id, owner)
+        root = store.output(job_id).parent
+        with worker.process_lock, store.connection(write=True) as db:
+            status = db.execute("SELECT status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()["status"]
+            if status in ("translated", "failed", "canceled"):
+                if job_id in worker.active_jobs.values():
+                    raise HTTPException(503, "上次任务正在结束")
+                store.capacity(db, owner)
+                if status == "translated" and (root / "translate-only").exists():
+                    (root / "translate-only").replace(root / "finish-only")
+                if not (root / "finish-only").is_file():
+                    raise HTTPException(409, "译音不可用")
+                (root / ".cancel").unlink(missing_ok=True)
+                db.execute("UPDATE jobs SET status='queued', error='', recoveries=0, updated_at=? WHERE id=?",
+                           (time.time(), job_id))
+        worker.wakeup.set()
+        return public_job(store.job(job_id, owner))
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str, request: Request):
