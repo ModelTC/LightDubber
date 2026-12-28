@@ -40,15 +40,25 @@ def run_stage(*, plan, output_dir, source_language, target_language, audio, subt
     if not cues:
         raise ValueError("No translation subtitles")
     with wave.open(str(audio)) as wav:
-        if abs(wav.getnframes() / wav.getframerate() - duration) > .15:
+        seconds = wav.getnframes() / wav.getframerate()
+    filters = "apad"
+    drift = abs(seconds - duration)
+    if drift > .15:
+        # Long translations can drift slightly. Keep the speech and subtitles on the same clock.
+        if drift > min(duration * .01, 1):
             raise ValueError("Soundtrack and video duration mismatch")
+        speed = seconds / duration
+        filters = f"atempo={speed},apad"
+        for cue in cues:
+            cue["start"] = float(cue["start"]) / speed
+            cue["end"] = float(cue["end"]) / speed
     rows = bind_cues(source["utterances"], cues, duration)
     speech = root / "speech"
     speech.mkdir(exist_ok=True)
     mix, drive = speech / "soundtrack.wav", speech / "drive.wav"
     for path, hz, channels in [(mix, 48000, 2), (drive, 16000, 1)]:
         subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(audio),
-                        "-af", "apad", "-t", str(duration), "-ac", str(channels), "-ar", str(hz), str(path)], check=True)
+                        "-af", filters, "-t", str(duration), "-ac", str(channels), "-ar", str(hz), str(path)], check=True)
     ids = [r["id"] for r in rows if r["status"] == "translated"]
     if not ids:
         raise ValueError("No subtitles matched the original dialogue")

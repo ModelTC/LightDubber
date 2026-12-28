@@ -220,6 +220,7 @@ class SourceBoundaryTests(unittest.TestCase):
 class PipelineSourceTimingTests(unittest.TestCase):
     def test_refined_plan_is_shared_by_speech_and_lip_planning(self):
         pipeline = Pipeline.__new__(Pipeline)
+        pipeline.state = {"status": "running"}
         pipeline.inputs = SimpleNamespace(analysis_plan=None, dialogue=None)
         pipeline.paths = SimpleNamespace(plan=Path("plan.json"), timed_plan=Path("source_timed_plan.json"))
         pipeline.config = dict(asr_model="asr", alignment_model="align")
@@ -238,6 +239,8 @@ class PipelineSourceTimingTests(unittest.TestCase):
         pipeline.dub()
         pipeline.stage.assert_not_called()
         self.assertEqual(pipeline.speak.call_args.args[0], pipeline.paths.plan)
+        pipeline.state["status"] = "translated"
+        self.assertFalse(pipeline.dub())
 
 
 if __name__ == "__main__":

@@ -20,6 +20,30 @@ class SoundtrackBindingTest(unittest.TestCase):
         result = bind_cues(rows, [dict(start=.5, end=1, text="Hello")], 2)
         self.assertTrue(all(row["status"] == "unmatched" for row in result))
 
+    def test_long_translation_keeps_last_word_and_scales_both_audio_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "audio").mkdir()
+            plan, audio, subs = root / "plan.json", root / "mix.wav", root / "subs.jsonl"
+            plan.write_text(json.dumps(dict(frames=2250, fps=25, utterances=[
+                dict(id="line", start=89, end=90, speaker_id="A", human_speech=True, person_id="face")])))
+            with wave.open(str(audio), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(90 * 16000 * 2) + b"\xff\x1f" * 7200)
+            subs.write_text(json.dumps(dict(start=90, end=90.45, text="last")))
+            run_stage(plan=plan, output_dir=root, source_language="zh", target_language="en",
+                      audio=audio, subtitles=subs)
+            result = json.loads((root / "speech/dialogue.json").read_text())
+            cue, = result["subtitle_cues"]
+            self.assertAlmostEqual(cue["start"], 90 / 1.005)
+            self.assertAlmostEqual(cue["end"], 90)
+            self.assertEqual(result["utterances"][0]["target_text"], "last")
+            for name in ("drive.wav", "soundtrack.wav"):
+                with wave.open(str(root / "speech" / name)) as wav:
+                    self.assertEqual(wav.getnframes(), 90 * wav.getframerate())
+                    wav.setpos(int(89.8 * wav.getframerate()))
+                    self.assertTrue(any(wav.readframes(400)))
+
     def test_existing_mix_and_subtitles_keep_source_timeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
