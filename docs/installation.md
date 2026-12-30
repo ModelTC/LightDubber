@@ -166,7 +166,9 @@ To run the one-click web UI and Studio side by side, use the last command and se
 
 ### Single-GPU low-memory mode
 
-Single-GPU workers default to low VRAM mode. For external translation and speech, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v` after configuring the credentials and model paths above. Use a matching LightX2V checkout with chunked TBDub decoding.
+Single-GPU workers default to low VRAM mode. For external translation and speech, run `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v` after configuring the credentials and model paths above. Use a LightX2V version that supports chunked TBDub decoding and `fp8-triton`.
+
+Single-GPU and sequence-parallel launches share the [TBDub FP8 config](../configs/tbdub_fp8_l40s.json). If you use a custom copy, set both `dit_quant_scheme` and `tbdub_projection_scheme` to `fp8-triton` and restart TBDub. You can reuse the existing FP8 weights.
 
 The audio encoder and forced aligner move to host memory during source separation. The ASR decoder stays on the GPU. Separation and lip rendering take turns, and the VAE retains temporal state across chunks. Set `DUB_LOW_VRAM=0` to disable this mode or `1` to enable it. The `--low-vram` and `--no-low-vram` flags take precedence. The local launcher also enables it when the pipeline and TBDub share a single GPU.
 

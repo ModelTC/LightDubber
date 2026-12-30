@@ -114,6 +114,8 @@ class GpuLaunchTests(unittest.TestCase):
                 self.assertEqual(renderer.call_args.args[3], [(ids, port, port + 1)])
                 config = renderer.call_args.kwargs["tbdub_config"]
                 settings = json.loads(config.read_text())
+                self.assertEqual(settings["dit_quant_scheme"], "fp8-triton")
+                self.assertEqual(settings["tbdub_projection_scheme"], "fp8-triton")
                 if len(group) > 1:
                     self.assertEqual(settings["parallel"]["seq_p_size"], len(group))
                 else:

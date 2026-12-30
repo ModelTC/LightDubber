@@ -154,7 +154,9 @@ DUB_GPUS=2 bash scripts/serve.sh api --config "$PWD/config.local.json"
 
 ### 单卡低显存模式
 
-单卡默认开启低显存模式。例如使用外部翻译和配音服务时，先按上文配置凭据和模型路径，再执行 `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v`。需要配套支持分块解码的 LightX2V 版本。
+单卡默认开启低显存模式。例如使用外部翻译和配音服务时，先按上文配置凭据和模型路径，再执行 `python -m scripts.serve_gpu --gpu 0 --tts-backend lightx2v`。请使用支持 TBDub 分块解码和 `fp8-triton` 的 LightX2V 版本。
+
+单卡和序列并行共用 [TBDub FP8 配置](../configs/tbdub_fp8_l40s.json)。如有自定义配置，将 `dit_quant_scheme` 和 `tbdub_projection_scheme` 都设为 `fp8-triton`，然后重启 TBDub。已有 FP8 权重可继续使用。
 
 人声分离期间，识别模型的音频编码器和时间对齐模型暂存到内存，ASR 解码器保留在 GPU 上。分离和口型渲染错峰运行，口型解码分块保留时序状态。设置 `DUB_LOW_VRAM=0` 关闭，设为 `1` 开启。命令行的 `--low-vram` 和 `--no-low-vram` 优先。普通启动脚本在分析和 TBDub 共用同一张卡时也默认开启。
 

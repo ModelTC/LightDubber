@@ -50,7 +50,7 @@ LightDubber 版本应包含 `scripts/serve_gpu.py --sp-gpus` 和 `scripts/serve_
 
 ## 准备运行环境
 
-当前部署使用 Python 3.11、PyTorch 2.8.0+cu128、SageAttention 2 和 SGL FP8 内核。系统 PATH 需要包含 `git`、`uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip`。Ubuntu 容器缺少 SoX 时可执行 `apt-get update && apt-get install -y sox`。
+当前部署使用 Python 3.11、PyTorch 2.8.0+cu128、SageAttention 2 和 Triton。系统 PATH 需要包含 `git`、`uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip`。Ubuntu 容器缺少 SoX 时可执行 `apt-get update && apt-get install -y sox`。
 
 首次安装时，从 LightDubber 根目录创建三个环境并安装依赖。三个解释器可共享基座的 CUDA 算子，主程序和 Qwen3-TTS 分别安装各自兼容的 Transformers。已有可运行的 LightX2V 解释器可直接设为 `TBDUB_PYTHON` 并复用其口型依赖。
 
@@ -62,10 +62,10 @@ export TBDUB_PYTHON="$PWD/.venv-tbdub/bin/python"
 "$TBDUB_PYTHON" -m pip install -e "${LIGHTX2V_PATH}[tbdub]" \
   'torch==2.8.0+cu128' 'torchvision==0.23.0+cu128' 'torchaudio==2.8.0+cu128' \
   scikit-image==0.25.2 pillow-heif==1.9.0
-"$TBDUB_PYTHON" -c 'import torch, sgl_kernel, flashinfer; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
+"$TBDUB_PYTHON" -c 'import torch, triton, flashinfer; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
 ```
 
-若基座没有可用的 SGL，安装与 PyTorch/CUDA 对应的 wheel。主程序和 TTS 的安装脚本接受 `SGL_KERNEL_WHEEL`，口型环境也需要安装同一 ABI 的 SGL。口型配置使用 SageAttention 2、FP8 GEMM、DiT/VAE 编译和预热。[单卡配置](../../../configs/tbdub_fp8_l40s.json)
+单卡和序列并行共用 [TBDub 配置](../../../configs/tbdub_fp8_l40s.json)。确认 LightX2V 支持 `fp8-triton`，并将自定义配置中的 `dit_quant_scheme` 和 `tbdub_projection_scheme` 都设为 `fp8-triton`。主程序和本地 TTS 仍可通过 `SGL_KERNEL_WHEEL` 安装匹配的 SGL 内核。
 
 ## 下载模型
 
