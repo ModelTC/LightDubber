@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="#demo">Demo</a> ·
+  <a href="#demo">Demos</a> ·
   <a href="#usage">Local &amp; cloud</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#pipeline">Models &amp; languages</a> ·
@@ -35,148 +35,55 @@
 
 <a id="demo"></a>
 
-## Strawberry Cake · Four takes
+## Demos
+
+**Strawberry Cake · 20 seconds**  Unmute to hear the original, local draft, revised dub and Seed Audio, five seconds each.
 
 https://github.com/user-attachments/assets/f5bc3344-d5bc-4c07-b66a-ca0cc51aed6f
 
-<p align="center">
-  <a href="docs/demos/cake.compare.mp4">20s comparison (MP4)</a> · <a href="examples/dialogue.mp4">Original</a> · <a href="docs/demos/studio.mp4">The edit</a> · <a href="docs/demos/README.md">All samples</a>
-</p>
-
-One classmate cuts the other off mid-sentence. We edited two lines in the local draft to keep the interruption and turn “You’re so free” into a comeback. The last five seconds are Seed Audio’s take, with no script edits.
-
-<details>
-<summary>Compare the lines and watch the full scene in each version</summary>
-
-| Starts at | Version | Dialogue |
-| --- | --- | --- |
-| 00:00 | [Mandarin original](examples/dialogue.mp4) | 哦，原来是给…… / 你很闲？ |
-| 00:05 | [Local draft](docs/demos/cake.en.mp4) | Oh, so it’s for you. / You’re so free. |
-| 00:10 | [Edited locally](docs/demos/cake.edit.en.mp4) | Oh, so it was for… / Got nothing better to do? |
-| 00:15 | [Seed Audio, unedited](docs/demos/cake.seed-api.en.mp4) | Oh, so it was for… / Do you have nothing better to do? |
+### Strawberry Cake · Mandarin → English
 
 <table>
 <tr>
-<th width="50%">Mandarin original</th>
-<th width="50%">Local draft</th>
-</tr>
-<tr>
-<td valign="top">
+<th width="16%">Original</th>
+<td colspan="3" align="center">
 
 https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
 
 </td>
-<td valign="top">
+</tr>
+<tr>
+<th>English</th>
+<td width="28%" valign="top" align="center"><strong>Local draft</strong>
 
 https://github.com/user-attachments/assets/021f06e2-1962-45e0-b701-f1b7932f0afb
 
 </td>
-</tr>
-<tr>
-<th width="50%">After review</th>
-<th width="50%">Seed Audio</th>
-</tr>
-<tr>
-<td valign="top">
+<td width="28%" valign="top" align="center"><strong>After review</strong>
 
 https://github.com/user-attachments/assets/fc11ee50-3f10-49b9-95b6-aaa164e6fb21
 
 </td>
-<td valign="top">
+<td width="28%" valign="top" align="center"><strong>Seed Audio</strong>
 
 https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
 </td>
 </tr>
+<tr><td colspan="4"><b>00:20</b> · One classmate cuts the other off. In the edit, “You’re so free” becomes “Got nothing better to do?”</td></tr>
 </table>
 
-</details>
-
-### More demos
-
-<table>
-<tr>
-<th width="50%"><a href="docs/demos/interview.en.mp4">Interview · Mandarin to English</a></th>
-<th width="50%"><a href="docs/demos/interview.lipsync.en.mp4">Interview · Lip sync with an existing dub</a></th>
-</tr>
-<tr>
-<td valign="top">
-
-https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
-
-</td>
-<td valign="top">
-
-https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
-
-</td>
-</tr>
-<tr>
-<th width="50%"><a href="docs/demos/counter.es.mp4">Dry cleaner · English to Spanish</a></th>
-<th width="50%"><a href="docs/demos/studio.mp4">Strawberry Cake · Editing two lines</a></th>
-</tr>
-<tr>
-<td valign="top">
-
-https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
-
-</td>
-<td valign="top">
+<details>
+<summary>Watch the edit · Revising two lines in Strawberry Cake</summary>
 
 https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
 
-</td>
-</tr>
-</table>
+In the [local editor](docs/installation.md#studio), check the speakers, rewrite lines and listen before export. We changed two lines in this scene. The editor regenerated all eight. [Time spent on each step](docs/verification.md#what-runs-again-after-an-edit)
 
-<a id="usage"></a>
-
-## Three ways to use LightDubber
-
-| Setup | What runs where | Requirements |
-| --- | --- | --- |
-| [Local](#quick-start) | Keep footage on your machine and run translation, dubbing and lip sync locally. | An NVIDIA GPU. No platform credits. |
-| [Local + API](docs/dubbing-api.md#hybrid) | Pair Seed Audio with local lip sync, or send your local dub to hosted TBDub for lip sync. | A GPU and an API key. Only the hosted step uses credits. |
-| Hosted | Upload in [LightX2V Studio](https://x2v.light-ai.top/) or [submit one API job](docs/dubbing-api.md#cloud) for the full video. | No local GPU. Platform pricing applies. |
-
-<a id="quick-start"></a>
-
-## Dub the sample on your GPU
-
-Use Linux x86-64, an NVIDIA GPU, Docker Compose v2 and the NVIDIA Container Toolkit. The models take about 61.65 GB to download. Allow 150 GB of disk space.
-
-On one H200, this 25-second scene peaked at 79.4 GiB in the regular mode and **19.4 GiB** in [low VRAM mode](docs/installation.md#low-vram). For a 24 GB GPU, start with the low VRAM instructions. We have not tested an RTX 4090. [Timings and image quality](docs/verification.md#low-vram)
-
-```bash
-git clone --depth 1 https://github.com/ModelTC/LightDubber.git
-cd LightDubber
-docker compose up --build
-```
-
-In a second terminal, run `docker compose ps` in the repository. Once the service is `healthy`, open the [local workbench](http://127.0.0.1:18320/), upload `examples/dialogue.mp4`, select English and click **开始翻译**. Download the video and dialogue when the job finishes.
-
-[Native setup and CLI](docs/installation.md#native) · [Review dialogue and speakers](docs/installation.md#studio) · [Troubleshooting](docs/installation.md#logs)
-
-## Review dialogue and keep names consistent
-
-- In the [local editor](docs/installation.md#studio), check the speakers, rewrite lines and listen before export. We changed two lines in this scene. The editor regenerated all eight. [Time spent on each step](docs/verification.md#what-runs-again-after-an-edit)
-- Give Seed Audio the same [list of character names](docs/dubbing-api.md#review) for every episode. At 00:17 in the full dub, 之夏 becomes [Zhixia by default](docs/demos/cake.seed-api.en.mp4) or [Summer with the glossary](docs/demos/cake.seed-local.en.mp4).
-
-<a id="features"></a>
-
-## Choose where to run each step from the CLI
-
-Start with `./lightdubber translate examples/dialogue.mp4 --to en` in the repository root. Append the options below. If either step runs locally, [start the native service](docs/installation.md#native) first.
-
-| Setup (MP4) | Options | Media sent to the platform |
-| --- | --- | --- |
-| [All local](docs/demos/cake.local.en.mp4) | None | None |
-| [Seed Audio + local lip sync](docs/demos/cake.seed-local.en.mp4) | `--dub seed --lipsync local` | Original video |
-| [Local dub + hosted lip sync](docs/demos/cake.local-api.en.mp4) | `--dub local --lipsync api` | Original video, mix and timed dialogue |
-| [All hosted](docs/demos/cake.seed-api.en.mp4) | `--dub seed --lipsync api` | Original video, one job |
+</details>
 
 <details>
-<summary>Watch the same scene dubbed with all four setups</summary>
+<summary>Strawberry Cake · Compare the four setups</summary>
 
 <table>
 <tr>
@@ -213,7 +120,106 @@ https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 </tr>
 </table>
 
+Give Seed Audio the same [list of character names](docs/dubbing-api.md#review) for every episode. At 00:17 in the full dub, 之夏 becomes [Zhixia by default](docs/demos/cake.seed-api.en.mp4) or [Summer with the glossary](docs/demos/cake.seed-local.en.mp4).
+
 </details>
+
+### Interview · Mandarin → English
+
+<table>
+<tr>
+<th width="16%">Original</th>
+<td colspan="2" align="center">
+
+https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
+
+</td>
+</tr>
+<tr>
+<th>English</th>
+<td width="42%" valign="top" align="center"><strong>Automatic dub</strong>
+
+https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
+
+</td>
+<td width="42%" valign="top" align="center"><strong>Lip sync with an existing dub</strong>
+
+https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
+
+</td>
+</tr>
+<tr><td colspan="3"><b>00:17</b> · Watch whose lips move when the camera cuts from one speaker to the other.</td></tr>
+</table>
+
+### Dry cleaner · English → Spanish
+
+<table>
+<tr>
+<th width="16%">Original</th>
+<td colspan="2" align="center">
+
+https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
+
+</td>
+</tr>
+<tr>
+<th>Spanish</th>
+<td width="42%" valign="top" align="center"><strong>Local dub</strong>
+
+https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
+
+</td>
+<td width="42%" valign="top" align="center"><strong>Lip sync with an existing mix</strong>
+
+https://github.com/user-attachments/assets/846de5fd-54b9-4ebb-90d7-62136d5abd70
+
+</td>
+</tr>
+<tr><td colspan="3"><b>00:07–00:12</b> · The customer realizes someone is wearing the skirt. Listen as the camera cuts away from the speaker.</td></tr>
+</table>
+
+[More examples and downloads](docs/demos/README.md) · [20-second comparison (MP4)](docs/demos/cake.compare.mp4)
+
+<a id="usage"></a>
+
+## Three ways to use LightDubber
+
+| Setup | What runs where | Requirements |
+| --- | --- | --- |
+| [Local](#quick-start) | Keep footage on your machine and run translation, dubbing and lip sync locally. | An NVIDIA GPU. No platform credits. |
+| [Local + API](docs/dubbing-api.md#hybrid) | Pair Seed Audio with local lip sync, or send your local dub to hosted TBDub for lip sync. | A GPU and an API key. Only the hosted step uses credits. |
+| Hosted | Upload in [LightX2V Studio](https://x2v.light-ai.top/) or [submit one API job](docs/dubbing-api.md#cloud) for the full video. | No local GPU. Platform pricing applies. |
+
+<a id="quick-start"></a>
+
+## Quick start with Docker
+
+Use Linux x86-64, an NVIDIA GPU, Docker Compose v2 and the NVIDIA Container Toolkit. The models take about 61.65 GB to download. Allow 150 GB of disk space.
+
+On one H200, the 25-second *Strawberry Cake* clip peaked at 79.4 GiB in the regular mode and **19.4 GiB** in [low VRAM mode](docs/installation.md#low-vram). For a 24 GB GPU, start with the low VRAM instructions. We have not tested an RTX 4090. [Timings and image quality](docs/verification.md#low-vram)
+
+```bash
+git clone --depth 1 https://github.com/ModelTC/LightDubber.git
+cd LightDubber
+docker compose up --build
+```
+
+In a second terminal, run `docker compose ps` in the repository. Once the service is `healthy`, open the [local workbench](http://127.0.0.1:18320/), upload `examples/dialogue.mp4`, select English and click **开始翻译**. Download the video and dialogue when the job finishes.
+
+[Native setup and CLI](docs/installation.md#native) · [Review dialogue and speakers](docs/installation.md#studio) · [Troubleshooting](docs/installation.md#logs)
+
+<a id="features"></a>
+
+## Command line
+
+Start with `./lightdubber translate examples/dialogue.mp4 --to en` in the repository root. Append the options below. If either step runs locally, [start the native service](docs/installation.md#native) first.
+
+| Setup (MP4) | Options | Media sent to the platform |
+| --- | --- | --- |
+| [All local](docs/demos/cake.local.en.mp4) | None | None |
+| [Seed Audio + local lip sync](docs/demos/cake.seed-local.en.mp4) | `--dub seed --lipsync local` | Original video |
+| [Local dub + hosted lip sync](docs/demos/cake.local-api.en.mp4) | `--dub local --lipsync api` | Original video, mix and timed dialogue |
+| [All hosted](docs/demos/cake.seed-api.en.mp4) | `--dub seed --lipsync api` | Original video, one job |
 
 Use a different `--output` filename for each combination you try. Hosted steps use platform credits. Set `LIGHTX2V_API_KEY` and add `--quote` to check the estimate. Replace it with `--yes` to submit. A fully hosted run needs only Python 3 and ffprobe on your machine. [Commands, uploads and resuming a download](docs/dubbing-api.md)
 
