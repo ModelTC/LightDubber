@@ -5,8 +5,11 @@
   </picture>
 </p>
 
-<h3 align="center">Dub your short drama in the voices of the original cast</h3>
-<p align="center">One show. One GPU. 10 languages.</p>
+<h3 align="center">One command for multilingual video dubbing</h3>
+<p align="center">
+  LightDubber tracks each speaker across shots, clones their voice and syncs their lips to the translated dialogue.<br>
+  Run everything locally on a single GPU, or use cloud APIs for the steps you choose.
+</p>
 
 <p align="center">
   <a href="#demo"><strong>Demos</strong></a> ·

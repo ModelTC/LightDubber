@@ -5,8 +5,11 @@
   </picture>
 </p>
 
-<h3 align="center">让短剧里的每个角色都用自己的声音说外语</h3>
-<p align="center">一部剧，一张显卡，10 种语言。</p>
+<h3 align="center">一条命令，把你的视频翻译成多种语言</h3>
+<p align="center">
+  支持多人对话、跨镜头人物追踪、音色克隆与口型同步。<br>
+  单卡即可本地部署，也可按需接入云端 API。
+</p>
 
 <p align="center">
   <a href="#demo"><strong>看示例</strong></a> ·
