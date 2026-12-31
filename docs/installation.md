@@ -1,54 +1,57 @@
-# Dub your first video on one GPU
+# Install LightDubber on a single GPU
 
 [Home](../README.md) · [简体中文](installation.zh-CN.md) · [Services and multiple GPUs](services.md)
 
-Follow this guide to run models locally. For a [fully hosted job](dubbing-api.md#cloud), skip the model downloads. You can also use [LightX2V Studio](https://x2v.light-ai.top/) in a browser.
+On Linux, choose [Docker](#local) or a [native installation](#native). Both run translation, dubbing and lip sync locally without an API key. If you don’t have a GPU, use the [cloud API](dubbing-api.md#cloud) or [LightX2V Studio](https://x2v.light-ai.top/).
 
-Start with a video you have permission to use or the [25-second sample](../examples/dialogue.mp4). The sample is a conversation in Mandarin with reaction shots and dialogue that continues over a cut. We will produce an English dub and save the original and translated lines.
+The examples dub a [25-second animated scene](../examples/dialogue.mp4) from Mandarin into English. The dialogue continues across cuts and sometimes comes from off camera. Use those shots to check which face moves with each line. You can also supply your own footage if you have permission to use it.
 
 <a id="setup"></a>
 
-## Check the machine
+## Before you install
 
-Run these commands at the root of the checkout on Linux x86-64. You should see both files when you run `ls lightdubber compose.yaml`. Run `nvidia-smi` and choose an idle GPU.
+On Linux x86-64, open a terminal in the repository root. Run `ls lightdubber compose.yaml` to confirm you’re in the right directory, then `nvidia-smi` to find an idle GPU.
 
-| Resource | What to plan for |
+| Resource | Requirements and test setup |
 | --- | --- |
-| GPU | We tested the local pipeline on one NVIDIA H200 141 GB with driver 580.126.09. See [measured usage](verification.md) before sizing another machine. |
-| Weights | The default manifest contains about 61.65 GB of model files. Keep `models/` between runs. |
-| Disk | Allow about 150 GB for the models, packages, download caches and short clips. The upload check alone needs 21 GiB free with the default settings. Longer projects need more room. |
-| Network | Setup fetches from Python and PyTorch indexes, GitHub, Hugging Face, ModelScope and Google file hosts. See [download troubleshooting](#downloads) to stage weights elsewhere. |
+| GPU | We used one NVIDIA H200 141 GB with driver 580.126.09. See the [benchmarks](verification.md). For a 24 GB card such as the RTX 4090, try [low VRAM mode](#low-vram). |
+| Weights | The default models take up about 61.65 GB. Keep `models/` between runs to reuse them. |
+| Disk | Allow 150 GB for the models, dependencies, download cache and temporary files for short clips. With the default settings, uploads require at least 21 GiB free on the job volume. Allow more space for longer videos. |
+| Network | Setup downloads files from Python and PyTorch package indexes, GitHub, Hugging Face, ModelScope and Google. If access is limited, [download the weights on another machine](#downloads). |
 
-Check the terms for each dependency and secure permission for the footage and voices. [InsightFace pretrained models](https://github.com/deepinsight/insightface#license) carry non-commercial research restrictions. Obtain suitable rights or replace the affected models before commercial use. See also the [SAM Audio terms](https://huggingface.co/facebook/sam-audio-large-tv/blob/main/LICENSE), [source list](../SOURCES.json) and [third-party licenses](../licenses/).
-
-Choose one of the two paths below.
+**Permissions.** Make sure you have permission to use the footage, likenesses and voices. The public [InsightFace weights](https://github.com/deepinsight/insightface#license) are available for non-commercial research only. For commercial use, obtain a separate license or replace those weights. See the [SAM Audio terms](https://huggingface.co/facebook/sam-audio-large-tv/blob/main/LICENSE), [component sources](../SOURCES.json) and [third-party licenses](../licenses/).
 
 <a id="local"></a>
 
 ## Run with Docker
 
-Install Docker Engine with Compose v2, BuildKit and NVIDIA Container Toolkit. Check that Docker can see the GPU.
+Install Docker Engine, Compose v2, BuildKit and NVIDIA Container Toolkit. Check that Docker can access the GPU. The first launch builds the image and downloads the weights separately.
+
+**Optional settings.** By default the container uses host GPU 0. To use GPU 1 and port 18330, run `export GPU_ID=1 WEB_PORT=18330` before starting Compose. The selected GPU appears as GPU 0 inside the container. To store weights and outputs on another disk, set `MODEL_DIR` and `DUB_RUN_ROOT` to absolute paths on the host. Use the same environment in each terminal.
 
 ```bash
 docker compose up --build
 ```
 
-The first launch builds the image and prepares the models. By default, host GPU 0 becomes GPU 0 in the container. To use host GPU 1 and port 18330, run `export GPU_ID=1 WEB_PORT=18330` first. To put weights and outputs on a larger disk, set `MODEL_DIR` and `DUB_RUN_ROOT` to absolute host paths. Use the same settings in each terminal.
+In a second terminal, run `docker compose ps` from the repository root. Once the service is `healthy`, upload a video in [the workbench](http://127.0.0.1:18320/) or run the sample below.
 
-In a second terminal at the repository root, run `docker compose ps`. Wait for `healthy`, then open [the workbench](http://127.0.0.1:18320/). If you changed the host port, use it in the URL. For a remote host, run `ssh -N -L 18320:127.0.0.1:18320 user@host` locally. Upload a file in the browser or run the sample below.
+For a remote server, run `ssh -N -L 18320:127.0.0.1:18320 user@host` on your computer. If you changed the host port, adjust the forwarding command and workbench URL accordingly.
 
 ```bash
 docker compose cp examples/dialogue.mp4 lightdubber:/app/outputs/dialogue.mp4
 docker compose exec -T lightdubber ./lightdubber translate /app/outputs/dialogue.mp4 --to en
 ```
 
-Find `outputs/dialogue.en.mp4` on the host. Stop with `docker compose down`. Next time, use `docker compose up`. The mounts retain the models and jobs. To use the editor instead, shut down the workbench and run `docker compose run --rm --service-ports lightdubber start --ui studio` after the weights are ready.
+The English dub is saved on the host as `outputs/dialogue.en.mp4`.
+
+- **Stop and restart.** Run `docker compose down` to stop the service and `docker compose up` to start it again. The mounted directories retain your models and jobs.
+- **Switch to Studio.** Once the weights are ready, stop the workbench and run `docker compose run --rm --service-ports lightdubber start --ui studio`.
 
 <a id="native"></a>
 
 ## Install directly on Linux
 
-These commands assume Ubuntu. Skip tools you already have. The launcher uses the system Python. The inference environments use Python 3.11.
+These commands assume Ubuntu. The launcher uses the system Python and the inference environments use Python 3.11. Skip any tools you already have and make sure `uv` is on your path.
 
 ```bash
 sudo apt-get update
@@ -64,9 +67,11 @@ export PATH="$PWD/.venv-bootstrap/bin:$PATH"
 ./lightdubber start --gpu 0
 ```
 
-`setup` installs the pipeline, Qwen3-TTS, vLLM and LightX2V under `.runtime/` and downloads the public TBDub Student weights along with the other models. `check` verifies the [file digests](../configs/weights.json), GPU, ports and free space. Run it before launch while those ports are free. Restarts check file sizes and reuse the downloads. Press Ctrl+C to stop the foreground server.
+- **Install.** `setup` creates separate environments for the pipeline, Qwen3-TTS, vLLM and LightX2V under `.runtime/`. It downloads the public TBDub Student weights along with the other models.
+- **Verify.** `check` verifies the [file checksums](../configs/weights.json), GPU, ports and free disk space. Run it before starting the service so the ports are still free.
+- **Start.** `start` runs in the foreground. Restarts reuse the weights and check file sizes. Press Ctrl+C to stop the server.
 
-Open [the workbench](http://127.0.0.1:18320/), upload the sample, choose English under **翻译为**, then click **开始翻译**. You can also leave the server running and submit from a second terminal.
+Open [the workbench](http://127.0.0.1:18320/), upload a video, select English under **翻译为** (Target language) and click **开始翻译** (Start translation). To use the CLI, leave the server running and submit the job from a second terminal.
 
 ```bash
 ./lightdubber translate examples/dialogue.mp4 --to en --output outputs/dialogue.en.mp4
@@ -76,55 +81,59 @@ If you set `PORT` or `DUB_RUNTIME`, use the same values in both shells. For a re
 
 <a id="low-vram"></a>
 
-## Running on a 24 GB card
+## Low VRAM mode
 
-After the native setup and checks above, use this start command. Submit the same video from a second terminal.
+Peak memory use dropped to **19.4 GiB** on a single H200 in our 25-second test. If you have a 24 GB card such as the RTX 4090, try this configuration.
+
+After the native setup and checks, use the following command in place of the regular start command. If the server is already running, stop it with Ctrl+C first. Submit the sample from a second terminal.
 
 ```bash
 ./lightdubber start --gpu 0 --low-vram
 ```
 
-The local workbench processes one video at a time. It loads models on demand and releases them between recognition, separation, translation, speech synthesis and lip sync. The UI is available before the models load. A line that runs too long can trigger an extra translation pass and another model load.
+The workbench processes one video at a time. It waits for a job before loading models, then releases GPU memory after each stage. If a line runs too long, the translation model may load again to shorten it.
 
-Low VRAM mode uses FP8 lip sync by default. The first render converts the public TBDub Student weights on CPU and caches about 5.9 GiB under `outputs/local/`. Later runs reuse that file.
+Low VRAM mode defaults to FP8 lip sync. On the first run, the CPU converts the public TBDub Student weights to FP8. The cached file takes about 5.9 GiB of disk space under `outputs/local/`. Later runs reuse it.
 
-To compare against the original precision, stop the server and restart it with this command.
+To compare FP8 with BF16, stop the service and restart it with this command.
 
 ```bash
 ./lightdubber start --gpu 0 --low-vram --lipsync-precision bf16
 ```
 
-The regular launcher defaults to BF16 lip sync. Switching precision leaves the audio encoder and VAE untouched. Both modes use two steps at 512 × 512 per face crop. Translation can still set the overall memory peak.
+The regular startup command uses BF16. Both settings use the same audio encoder and VAE, with two inference steps per 512 × 512 face crop. Translation can still account for the highest memory use.
 
-`--low-vram` works with the fully local workbench. See [measurements on H200](verification.md#low-vram). We have not tested an RTX 4090. Longer inputs, multiple speakers and other processes can change how much memory you need.
+Use `--low-vram` with the fully local workbench. Video length, the number of speakers and other GPU workloads affect memory use. See the [H200 benchmarks](verification.md#low-vram).
 
-## Check the result
+## Find the output and check lip sync
 
-- The CLI saves a dubbed `dialogue.en.mp4`, a `.source.txt` transcript and a `.translated.txt` translation. It also downloads `.srt` when a subtitle track is available. The browser and CLI have separate sessions. Retrieve results where you submitted the job.
-- To keep the picture unchanged, add `--no-sync-lips` to `translate`.
-- For a finished mix, try `./lightdubber lipsync input.mp4 --audio mix.wav --output outputs/synced.mp4`. Include music and ambience in the mix. The shorter input determines the duration. Multiple speakers should take turns in the same order and at similar times as in the source.
-- Check `video_mode` in the job’s `output/report.json`. An `audio_only` result keeps the original picture. Standalone `lipsync` jobs also report `speaker_binding`. For dialogue with a timed script, try the [WAV and JSONL workflow](services.md#soundtrack).
-- Edited footage uses the original frame size at 25 fps. The model works on 512 × 512 face crops. Review close-ups, reaction shots and cuts. Footage with an off-screen, obscured or uncertain speaker may retain the original picture.
+- **Output files.** The CLI saves `dialogue.en.mp4`, a `.source.txt` transcript, a `.translated.txt` translation and an `.srt` file when subtitles are available. The browser and CLI use separate sessions. Retrieve the result where you submitted the job.
+- **Keep the original picture.** Add `--no-sync-lips` to `translate` to replace the soundtrack only. Use `--output-type audio` for a WAV mix.
+- **Use a finished dub.** Run `./lightdubber lipsync input.mp4 --audio mix.wav --output outputs/synced.mp4`. Include the music and ambience in the mix. Keep the speakers in the same order and close to the original timing. The shorter input determines the output duration.
+- **Check the report.** In `output/report.json`, `video_mode` is `audio_only` when only the soundtrack changed. Standalone `lipsync` jobs also report `speaker_binding`. If you have timecodes for each line, see [how to import the mix and subtitles](services.md#soundtrack).
+- **Review the picture.** LightDubber composites the 512 × 512 face crops back onto the original frames and exports at the original resolution and 25 fps. Check the lips, jawline and edges of the edited area in close-ups. Shots may stay unchanged when a speaker is off camera, obscured or hard to identify.
 
 <a id="studio"></a>
 
 ## Review dialogue in the local editor
 
-Start in Studio if you need to edit the text. The workbench and Studio keep separate project histories. Stop the workbench first.
+If you plan to edit the translation, upload the original to Studio from the start. Studio and the workbench keep separate histories. Stop the workbench before starting Studio.
 
 ```bash
 ./lightdubber start --ui studio --gpu 0
 ```
 
-Open [Studio](http://127.0.0.1:18320/studio). Upload a video in **输入视频**, save, and set the language in **翻译台词**. Run through **编辑译文**, revise the line, then run through the voice node to listen before rendering. Open **绑定人物与台词** to review the assigned face or mark off-screen speech. See the [editor guide in Chinese](studio.md#人工修改与局部重跑).
+In [Studio](http://127.0.0.1:18320/studio), upload the clip under **输入视频** (Input video), save it and choose the language in **翻译台词** (Translate dialogue). Run through **编辑译文** (Edit translation), revise the lines and preview the dub before rendering.
+
+Open **绑定人物与台词** (Assign speakers) to change the face assigned to a line or mark it as off-screen speech. See the [Studio guide in Chinese](studio.md#人工修改与局部重跑).
 
 <a id="api"></a>
 
-## Advanced setup · Call external models for individual lines
+## Use external services for individual lines
 
-For Seed Audio dubbing or hosted lip sync with a single LightX2V key, use the [task API](dubbing-api.md). The `--backend api` option below configures translation and speech synthesis line by line in the local workbench.
+For Seed Audio dubbing or hosted lip sync, use the [LightX2V task API](dubbing-api.md). The `--backend api` option below lets the local workbench send individual lines to external translation and speech services.
 
-This optional setup sends dialogue and context to TokenHub and speaker references and translated lines to the LightX2V speech API. Both services require accounts and may incur charges. Confirm you have permission to send those inputs. Recognition, separation, face analysis and lip sync still run on your GPU.
+TokenHub receives the dialogue and its context. The LightX2V speech service receives reference audio and translated lines. Both services require accounts and may charge for usage. Check that you have permission to upload these inputs. Your GPU still handles recognition, separation, face analysis and lip sync.
 
 ```bash
 ./lightdubber setup --backend api
@@ -133,29 +142,32 @@ export TRANSLATION_MODEL="replace-with-your-full-model-id"
 ./lightdubber start --backend api --gpu 0
 ```
 
-Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the hidden prompts. Keep keys out of the checkout. Importing an existing Seed Audio soundtrack uses a separate command. See [service configuration](services.md) for other providers, FP8 and additional GPUs.
+Enter `TOKENHUB_API_KEY` and `LIGHTX2V_API_KEY` at the prompts. Keep keys out of the repository. If you already have a Seed Audio mix, use the standalone lip sync command. See [service configuration](services.md) for other providers, dedicated lip sync servers, FP8 and multiple GPUs.
 
 <a id="logs"></a>
 
-## Troubleshoot a run
+## Troubleshooting
 
 ```bash
 curl --noproxy '*' -fsS http://127.0.0.1:18320/healthz
 ```
 
-The workbench reports `warming` while it loads models and `ok` when ready. For Compose, run `docker compose logs -f lightdubber`. For native runs, start with the foreground terminal, then check `translation.log`, `tbdub-18441.log` and `web.log` in `outputs/local/latest/`. Replace `local` with `api` or `studio` for those modes.
+A status of `warming` means the models are loading. Once the service returns `ok`, you can submit a job.
+
+- **Docker.** Run `docker compose logs -f lightdubber`.
+- **Native installation.** Check the launch terminal, then `translation.log`, `tbdub-18441.log` and `web.log` under `outputs/local/latest/`. Replace `local` with `api` or `studio` for those modes.
 
 <a id="downloads"></a>
 
 | Symptom | Next step |
 | --- | --- |
-| Interrupted or rate-limited model download | Run `./lightdubber setup --models-only` again. If Hugging Face asks for authentication, sign in with read access. Completed files are reusable. In our test, a partially downloaded checkpoint started over in a new process and needed extra disk space. |
+| Interrupted or rate-limited download | Run `./lightdubber setup --models-only` again. Sign in to Hugging Face with read access if prompted. Setup reuses complete files. A partial download may restart from scratch, so allow extra disk space. |
 | The target machine cannot reach model hosts | Finish `./lightdubber setup` on a connected machine. Copy the [listed files](../configs/weights.json) under the same `models/` paths. On the target, run `./lightdubber setup --packages-only` and `./lightdubber check`. For Docker, mount the prepared model directory. |
 | Checksum failure | Move only the named file aside before downloading again. |
 | Busy ports | Set alternate `PORT`, `TRANSLATION_PORT`, `TBDUB_PORT` and `TBDUB_METRIC_PORT` values for both check and start. Defaults are 18320, 18440, 18441 and 18442. |
 | Out of GPU memory | Check other processes. Stop the server and restart the local workbench with [`--low-vram`](#low-vram). |
 | HTTP 507 | Check space on the job volume. Set `DUB_RUN_ROOT` to a larger volume. |
-| `JSONDecodeError: Extra data` in the speech stage | Inspect the `speech/translation_error_*.json` file locally. In the stage talk, one merged turn elicited three arrays. [Retrying with separate turns](services.md#separate) worked for that clip. |
+| `JSONDecodeError: Extra data` during dubbing | Check `speech/translation_error_*.json` locally. In our stage presentation, the model returned three arrays for one merged passage. [Processing the lines separately](services.md#separate) resolved the error for that clip. |
 | Job stops | Look in `outputs/local/data/jobs/<id>/pipeline.log` and `output/logs/` in the same job. Report the revision, GPU, failing stage and redacted log. Keep keys, receipts and private footage out of issues. |
 
 <a id="operations"></a>

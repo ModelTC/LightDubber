@@ -1,32 +1,39 @@
-# 已有配音、任务队列和独立模型服务
+# 本地服务与任务管理
 
 [单卡安装](installation.zh-CN.md) · [English](services.md)
 
-以下命令在原生安装的仓库根目录运行。示例使用默认目录，按需替换显卡编号、路径和端口。已经用 `./lightdubber start` 启动的服务可以直接跑前两节。
+已运行 `./lightdubber start` 的用户可直接[用已有配音同步口型](#soundtrack)。需要拆分部署时，跳到[独立启动服务](#standalone-services)。
+
+除 Docker 示例外，以下命令都在原生安装的仓库根目录运行。按实际环境调整显卡编号、路径和端口。
 
 <a id="soundtrack"></a>
 
-## 把定稿的配音贴回原片
+## 用已有配音同步口型
 
-原片保留对白，`mix.wav` 包含新对白、音乐和环境声。把两条音轨的起点对齐。下面两条命令任选一条。要在云端处理，见[独立口型 API](dubbing-api.zh-CN.md#mix)。
+准备带原声的视频和包含新对白、配乐、环境声的 `mix.wav`，对齐两者的起点。下面两条命令任选一条。也可以使用[云端口型 API](dubbing-api.zh-CN.md#mix)。
 
 ```bash
 ./lightdubber lipsync input.mp4 --audio mix.wav --output outputs/synced.mp4
 ./lightdubber lipsync input.mp4 --audio mix.wav --subtitles cues.jsonl --output outputs/timed.mp4
 ```
 
-**检查结果。** 查看同名的 `.lipsync.json` 报告。`rendered` 记录已合成的区间，`audio_only` 标出只换声音的区间和原因。没有任何口型区间时，命令保留成片与报告并返回失败。
+- **查看结果**　打开成片同名的 `.lipsync.json`。`rendered` 列出同步了口型的区间，`audio_only` 列出只换音轨的区间和原因。如果全片都未同步口型，命令会返回失败，并保留视频和报告。
 
-**没有字幕时**，LightDubber 对照原声和配音的发言时间，逐个镜头找说话人。抢话、画外音或配音错位时，可能只换声音。要指定时间，可传入 SRT 或逐句 JSONL。 [看短剧和访谈的无字幕口型对照](demos/README.zh-CN.md#soundtrack)
+- **没有字幕**　LightDubber 根据原声和配音的发言时间，在每个镜头中识别说话人。抢话、画外音或配音错位时，部分片段可能只替换音轨。[查看漫剧和访谈示例](demos/README.zh-CN.md#soundtrack)
+- **有字幕**　可以用 SRT 或 JSONL 指定每句台词的起止时间。多人对话、频繁切镜的片段建议提供时间码。
 
-**一条视频、混音和逐句台词。** 多人短剧如果已经有配音稿，优先用这条路径。把目标语言台词保存为 UTF-8 的 `cues.jsonl`，一行一个对象。下面节选了两句。`start`、`end` 是这句话在混音里的起止秒数。
+### 导入逐句时间码
+
+将译文保存为 UTF-8 编码的 `cues.jsonl`，每行一句。`start` 和 `end` 表示这句话在混音中的起止时间，单位为秒。下面是示例中的两句台词。
 
 ```json
 {"start": 4.01, "end": 5.55, "text": "I should have ordered another slice."}
 {"start": 7.04, "end": 7.74, "text": "Have mine."}
 ```
 
-让本地模型服务保持运行，等其他任务完成后再执行。此命令直接使用模型，不经过网页排队。把显卡编号改成空闲的工作卡或已为本任务预留的卡，预留额外显存。已有 PCM WAV 就跳过第一行。
+按时间顺序排列字幕，每句只对应一次发言。两个人的对白写在同一条字幕里时，请在换人处拆开。混音和视频的时长应尽量一致，差距过大会导致导入失败。
+
+保持本地模型服务运行，等其他任务完成后再执行命令。该命令会绕过网页队列，直接在指定显卡上启动工作进程。请选用空闲或已预留的显卡，并为进程留出额外显存。已有 PCM WAV 时可跳过第一行。
 
 ```bash
 ffmpeg -i mix.m4a -vn -ar 48000 -ac 2 -c:a pcm_s16le mix.wav
@@ -37,13 +44,14 @@ ffmpeg -i mix.m4a -vn -ar 48000 -ac 2 -c:a pcm_s16le mix.wav
   --output outputs/approved-mix
 ```
 
-成片在 `outputs/approved-mix/final.mp4`。程序会重新分析原片中的说话人，直接使用提供的译音。每条字幕要按时间顺序排列，只覆盖一条原始发言。单条字幕若跨过两人的发言，先按换人时间拆开。整条混音和视频长度尽量相同，差距过大会报错。
+程序会重新识别原片中的说话人，直接使用导入的混音。成片保存在 `outputs/approved-mix/final.mp4`。
 
-先看 `report.json` 的 `video_mode`，再看 `render/render_manifest.json` 中 `action` 为 `tbdub` 且 `status` 为 `complete` 的区间。`audio_only` 只换声音，`partially_lip_edited` 只改了一部分口型。最后逐镜核对说话人和嘴部动作。程序不会替你判断表演是否自然。
+- **整片结果**　查看 `report.json` 的 `video_mode`。`audio_only` 表示只替换音轨，`partially_lip_edited` 表示部分片段同步了口型。
+- **逐段结果**　在 `render/render_manifest.json` 中查看 `action` 为 `tbdub` 且 `status` 为 `complete` 的区间。回看这些片段，核对说话人和嘴部动作。
 
-### 在容器里复跑《草莓蛋糕》
+### 在 Docker 中运行漫剧配音示例
 
-先按[安装指南](installation.zh-CN.md#local)启动工作台，等到容器状态为 `healthy` 且没有任务在运行。下面从[英文样片](demos/cake.mix.en.mp4)只提取音轨，再用[中文原片](../examples/dialogue.mp4)和[8 句时间轴](../examples/dialogue.en.jsonl)生成口型。无需调用配音 API。
+按[安装指南](installation.zh-CN.md#local)启动工作台。等容器状态变为 `healthy`，并确认没有任务在运行。下方命令从[英语译片](demos/cake.mix.en.mp4)提取混音，再用[中文原片](../examples/dialogue.mp4)和[8 句台词的时间码](../examples/dialogue.en.jsonl)同步口型。全程无需调用配音 API。
 
 ```bash
 docker compose cp examples/dialogue.mp4 lightdubber:/app/outputs/dialogue.mp4
@@ -59,13 +67,15 @@ docker compose exec -T -e HF_HUB_OFFLINE=1 -e OMP_NUM_THREADS=6 -e OPENBLAS_NUM_
   --output outputs/timed-demo
 ```
 
-检查 `outputs/timed-demo/final.mp4`，尤其是 00:20 附近的换人。我们这次跑了 8 个口型区间，5 句完整、3 句部分覆盖。复跑时用新的 WAV 文件名和输出目录。
+打开 `outputs/timed-demo/final.mp4`，在 **00:20** 查看两人接话时的口型。本次共生成 8 个口型区间，完整覆盖 5 句、部分覆盖 3 句。再次运行时，请更换 WAV 文件名和输出目录。
 
 <a id="separate"></a>
 
-## 连续发言返回多个数组时
+## 翻译报错时，如何关闭连续发言合并
 
-舞台演讲样片中，一段发言需要三个短句，模型返回了三个独立数组。解析器只接收一个数组。同样参数重试仍会报错。若日志符合这个情况，保留原任务，在新目录用 `main.py` 关闭此任务的发言合并。选卡和并发注意事项同上面的混音示例。
+舞台演讲示例中，模型把一段发言中的三个短句分别放进了三个数组。解析器只接受一个数组，用相同参数重试仍然失败。
+
+如果日志显示同样的问题，保留原任务，换一个输出目录，用 `main.py` 为本次任务关闭发言合并。运行前按上面的混音示例预留显卡和显存。
 
 ```bash
 .runtime/main/bin/python main.py --config outputs/local/latest/config.json --gpu 0 \
@@ -73,9 +83,9 @@ docker compose exec -T -e HF_HUB_OFFLINE=1 -e OMP_NUM_THREADS=6 -e OPENBLAS_NUM_
   --output outputs/separate-turns
 ```
 
-## 让断线的客户端接着取结果
+## 断线后继续获取任务结果
 
-普通上传用 `./lightdubber translate`。批量脚本可以在提交时保存回执。
+单个视频可用 `./lightdubber translate` 提交。批量处理时，建议在提交每个任务时保存回执。
 
 ```bash
 mkdir -p outputs
@@ -85,11 +95,14 @@ mkdir -p outputs
   --request-id sample-en-01 --receipt outputs/sample-en-01.json
 ```
 
-断线后在同一个服务上重跑相同命令。每个新任务用新的编号和回执。回执含会话凭据，请只存放在私有目录。加 `--no-sync-lips` 可保留原画面并换音。单独导出 WAV 时再加 `--output-type audio`。自带音轨时，把 `--target-language en` 换成 `--output-mode lipsync --target-audio mix.wav`。
+断线后，连接同一个服务并重新运行原命令。**回执包含会话凭据，请保存在私有目录。** 每个新任务都要使用新的编号和回执。
 
-## 将模型分配到不同显卡
+- **仅换音轨**　加 `--no-sync-lips` 保留原画面。只导出 WAV 时再加 `--output-type audio`。
+- **已有混音**　将 `--target-language en` 换成 `--output-mode lipsync --target-audio mix.wav`。
 
-先运行单卡安装里的 `./lightdubber setup`。下文使用 `scripts/serve.sh` 来分别控制各个进程。每个终端先设好路径。
+## 为不同阶段分配显卡
+
+先运行 `./lightdubber setup` 完成安装，再用 `scripts/serve.sh` 分别管理各个进程。在每个终端中设置以下路径。
 
 ```bash
 export MODEL_DIR="$PWD/models" DUB_RUN_ROOT="$PWD/outputs"
@@ -99,30 +112,32 @@ export TRANSLATION_BACKEND=vllm VLLM_BIN="$PWD/.runtime/vllm/bin/vllm"
 export STARTUP_TIMEOUT=1800 HF_HUB_OFFLINE=1
 ```
 
-下例用 0 号卡翻译、1 号卡跑口型、2 号卡做分析和配音。选择这种启动方式前先关闭单卡服务。
+先关闭单卡服务。下例用 0 号卡翻译，1 号卡同步口型，2 号卡分析视频并配音。
 
 ```bash
 TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local
 ```
 
-- 增加视频工作卡用 `DUB_GPUS=2,3`。普通网页每卡的任务槽位由 `DUB_JOBS_PER_GPU` 控制，旧脚本默认 4，新单卡入口默认 1。槽位包含等待其他阶段的任务。按整机峰值调整并发。
-- 增加独立口型副本用 `TBDUB_GPUS=1,4`。每个副本占用一对端口，默认从 18441/18442 开始递增。多卡拆分一个模型需要另外配置。
-- 全本地工作台需要分阶段加载所有模型时，用 [`./lightdubber start --low-vram`](installation.zh-CN.md#low-vram)。单独设置 `DUB_LOW_VRAM=1` 仍会常驻翻译服务。
-- 单卡共享时可通过 `DUB_LOW_VRAM` 控制分离和口型阶段的显存协调。独立进程要共享同一卡的 `DUB_VRAM_LOCK` 文件。序列并行不适用这项设置。
-- `scripts/serve_gpu.py` 使用另一套 [FP8 配置](../configs/tbdub_fp8_l40s.json)与专用权重。该权重包可能需要授权，需另行准备兼容的注意力内核。本文的单卡演示使用公开 Student 权重。不要混用两套模型目录。
+- **并发任务**　用 `DUB_GPUS=2,3` 增加处理视频的显卡。`DUB_JOBS_PER_GPU` 设置每张卡的任务数上限，旧脚本默认 4，新单卡入口默认 1。等待其他阶段的任务也会占用名额。提高并发前先测整机显存峰值。
+- **口型服务副本**　`TBDUB_GPUS=1,4` 启动两个独立副本，每个占用一对端口，从 18441/18442 开始递增。将一个模型拆到多张卡上需要另行配置。
+- **分阶段加载模型**　全本地部署使用 [`./lightdubber start --low-vram`](installation.zh-CN.md#low-vram)。仅设置 `DUB_LOW_VRAM=1` 时，翻译服务仍会常驻显存。
+- **共用一张卡**　`DUB_LOW_VRAM` 协调人声分离与口型同步的显存占用。独立进程使用同一张卡时，`DUB_VRAM_LOCK` 要指向同一个锁文件。序列并行不适用此设置。
+- **专用 FP8 权重**　`scripts/serve_gpu.py` 使用[独立的 FP8 配置](../configs/tbdub_fp8_l40s.json)和专用权重，可能需要申请访问权限，并另装兼容的注意力内核。请与单卡示例的公开 Student 权重分目录存放。
 
-## 分别启动三个服务
+<a id="standalone-services"></a>
 
-已有独立服务时可以跳过对应命令。下面假设服务能通过本机端口互访，并以相同的绝对路径读取任务文件。
+## 独立启动翻译、口型和工作台服务
 
-**翻译**
+已有服务可跳过对应步骤。以下示例要求各进程能通过本机端口互访，并用相同的绝对路径读取任务文件。
+
+### 1. 翻译服务
 
 ```bash
 GPU_ID=0 PORT=18440 MODEL_PATH="$MODEL_DIR/Qwen3.5-9B" MODEL_NAME=qwen35-dubbing \
   bash scripts/serve_translation.sh
 ```
 
-**口型**
+### 2. 口型服务
 
 ```bash
 GPU_ID=1 PORT=18441 METRIC_PORT=18442 MODEL_PATH="$MODEL_DIR/tbdub" \
@@ -130,9 +145,9 @@ GPU_ID=1 PORT=18441 METRIC_PORT=18442 MODEL_PATH="$MODEL_DIR/tbdub" \
   bash scripts/serve_lipsync.sh
 ```
 
-**工作台**
+### 3. 工作台
 
-确认模型列表里有 `qwen35-dubbing`，口型服务健康后再启动。`configure.py` 默认保护已有文件，配置只需生成一次。
+确认模型列表包含 `qwen35-dubbing`，口型服务健康检查通过后再启动工作台。配置只需生成一次，`configure.py` 默认保留已有文件。
 
 ```bash
 curl --noproxy '*' -fsS http://127.0.0.1:18440/v1/models
@@ -145,11 +160,13 @@ mkdir -p outputs/attached
 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local --config outputs/attached/config.json
 ```
 
-运行校对界面时将上面最后一行的 `local` 换成 `studio`，旧脚本默认端口为 18321。`--config` 连接现有模型服务，Ctrl+C 只关闭本进程启动的服务。需要 LightLLM 的用户可单独运行 `bash scripts/install.sh --translation lightllm`，设置 `LIGHTLLM_PYTHON` 和 `TRANSLATION_BACKEND=lightllm`，配置文件也要指定同一后端。
+- **启动校对界面**　将最后一行的 `local` 换成 `studio`。旧脚本的 Studio 默认端口为 18321。
+- **连接已有服务**　用 `--config` 指定配置。按 Ctrl+C 只会关闭当前进程启动的服务。
+- **使用 LightLLM**　单独运行 `bash scripts/install.sh --translation lightllm`，设置 `LIGHTLLM_PYTHON` 和 `TRANSLATION_BACKEND=lightllm`，并在配置文件中选择同一后端。
 
 ## 接入其他翻译服务
 
-准备好 `LLM_BASE_URL` 和 `LLM_MODEL_ID`，通过环境变量提供 `LIGHTDUBBER_LLM_API_KEY` 和 `LIGHTX2V_API_KEY`。生成的文件只填写密钥变量名。下例沿用上方单独启动的口型服务。实际调用可能产生费用。
+指定 `LLM_BASE_URL` 和 `LLM_MODEL_ID`，将 `LIGHTDUBBER_LLM_API_KEY` 和 `LIGHTX2V_API_KEY` 设为环境变量。**配置文件只写变量名。** 下例复用上面的口型服务，调用外部 API 可能产生费用。
 
 ```bash
 "$DUB_PYTHON" scripts/configure.py --models "$MODEL_DIR" --python "$DUB_PYTHON" \
@@ -163,30 +180,30 @@ DUB_GPUS=2 bash scripts/serve.sh api --config config.local.json
 
 <a id="operations"></a>
 
-## 服务数据与日志
+## 任务队列、日志与访问控制
 
-- `outputs/local/data`、`outputs/api/data` 和 `outputs/studio/data` 各自管理任务。`DUB_DATA_DIR` 可以单独指定目录。不要让两个实例共用同一份队列。模型与日志目录在 `outputs/<模式>/latest/` 下的配置和运行记录中可查。
-- 普通任务先查 `data/worker_slot<编号>.log`、`data/model_scheduler.log` 和 `data/jobs/<任务号>/pipeline.log`。Studio 先看节点日志，再查 `studio/data/workflows/<工作流号>/runs/<运行号>/worker.log`。
-- 普通网页在模型之间共享工作卡。配音按生成预算相近的句子分批。取消时当前批次可能先跑完。`timings.json` 中 `translation` 是各次请求耗时之和，`translation_wall` 是并发批次的实际经过时间。
-- 字幕对齐以最终配音为准。无法对齐时保留文本分段，不能用原声的逐字时间代替译音的时间。
-- 只给自己用时建议 SSH 转发。旧脚本的 `--public` 可通过 cloudflared 暴露网页，拿到链接的人可以提交任务并消耗运营方的资源和 API 额度。启用前先做好访问控制。
+- **任务队列**　三个入口分别使用 `outputs/local/data`、`outputs/api/data` 和 `outputs/studio/data`。用 `DUB_DATA_DIR` 指定其他目录。多个实例同时运行时，队列目录必须分开。实际配置和运行记录见 `outputs/<模式>/latest/`。
+- **任务日志**　工作台先查 `data/worker_slot<编号>.log`、`data/model_scheduler.log` 和 `data/jobs/<任务号>/pipeline.log`。Studio 先看节点日志，再查 `studio/data/workflows/<工作流号>/runs/<运行号>/worker.log`。
+- **批处理与耗时**　工作台的模型共享显卡。配音时，生成预算接近的句子会分到同一批。取消任务后，当前批次可能仍会执行完。`timings.json` 中的 `translation` 是各次请求耗时之和，`translation_wall` 是并发批次的实际耗时。
+- **字幕时间**　字幕与最终配音对齐。无法逐字对齐时保留文本分段，原声的逐字时间不能直接用于译音。
+- **访问权限**　个人使用建议通过 SSH 转发。旧脚本的 `--public` 可通过 cloudflared 公开网页。持有链接的人能提交任务，消耗你的算力和 API 额度。启用前请配置访问控制。
 
 [安装与排错](installation.zh-CN.md#logs) · [校对工作流](studio.md) · [测试范围](verification.zh-CN.md)
 
 <a id="code"></a>
 
-## 从哪里读代码
+## 代码索引
 
-| 想改什么 | 看这里 |
+| 功能 | 相关文件 |
 | --- | --- |
 | 安装、启动、检查权重 | [lightdubber](../lightdubber)、[scripts/](../scripts/) 与 [configs/weights.json](../configs/weights.json) |
 | 单任务执行与重试 | [main.py](../main.py)、[runtime/pipeline.py](../runtime/pipeline.py)、[runtime/job.py](../runtime/job.py) |
 | 谁说了哪句台词 | [识别和对齐](../stages/recognition/)、[人物和镜头](../stages/speakers/) |
 | 台词、声音和环境音 | [对白分离](../stages/separation/)、[翻译和配音](../stages/speech/)、[混音和合成](../stages/postprocess/) |
-| 选脸和贴回 | [口型计划](../stages/lipsync/)、[导出](../stages/postprocess/run.py) |
+| 说话人选脸与画面合成 | [口型计划](../stages/lipsync/)、[导出](../stages/postprocess/run.py) |
 | 节点和缓存 | [默认工作流](../workflow/templates.py)、[执行器](../workflow/engine.py)、[Studio](../studio/) |
 
-在仓库根目录运行。语音合成有单独的依赖，第二条命令会跑主环境跳过的语音测试。
+在仓库根目录运行以下两条测试命令。语音合成依赖独立环境，第二条命令会补跑主环境跳过的语音测试。
 
 ```bash
 .runtime/main/bin/python -m unittest discover -s tests -v

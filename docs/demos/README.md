@@ -1,14 +1,14 @@
-# Dubs and original clips
+# Video dubbing demos
 
 [Home](../../README.md) · [简体中文](README.zh-CN.md) · [Installation](../installation.md) · [Runtime, memory and limitations](../verification.md)
 
-The posters link to full clips with sound. Download an MP4 if your viewer does not show playback controls. For a first run use the [Mandarin source](../../examples/dialogue.mp4).
+Select a thumbnail to play the full clip with sound. If the player doesn’t appear, download the MP4. To try the first example yourself, start with the [25-second Mandarin clip](../../examples/dialogue.mp4).
 
-The [20-second comparison](cake.compare.mp4) plays the last two lines of *Strawberry Cake* four times, five seconds each. Hear the [Mandarin original](../../examples/dialogue.mp4), the [local draft](cake.en.mp4) and [reviewed dub](cake.edit.en.mp4) from the same project, then [Seed Audio with hosted TBDub lip sync](cake.seed-api.en.mp4). The first English subtitle track translates the Mandarin. The others transcribe each dub.
+The [20-second comparison](cake.compare.mp4) plays the same two lines four times, five seconds per version. You’ll hear the [Mandarin original](../../examples/dialogue.mp4), the [local draft](cake.en.mp4) and [edited dub](cake.edit.en.mp4) from the same project, then [Seed Audio with cloud lip sync from TBDub](cake.seed-api.en.mp4). The first set of English subtitles translates the Mandarin. The rest follow the words you hear in each dub.
 
 <a id="routes"></a>
 
-## Strawberry Cake · Four English dubs of one scene
+## Animated drama · Mandarin → English
 
 [![Play the local dub](cake.en.jpg)](cake.local.en.mp4)
 
@@ -17,15 +17,18 @@ The [20-second comparison](cake.compare.mp4) plays the last two lines of *Strawb
 | Play the video | Translation and dubbing | Lip sync |
 | --- | --- | --- |
 | [All local](cake.local.en.mp4) | Local | Local |
-| [Hosted dubbing only](cake.seed-local.en.mp4) | Seed Audio with a name glossary | Local |
-| [Hosted lip sync only](cake.local-api.en.mp4) | Local | Hosted TBDub |
+| [Cloud dubbing, local lip sync](cake.seed-local.en.mp4) | Seed Audio with a name glossary | Local |
+| [Local dubbing, cloud lip sync](cake.local-api.en.mp4) | Local | Hosted TBDub |
 | [All hosted](cake.seed-api.en.mp4) | Seed Audio | Hosted TBDub |
 
-Each run started from the same original video and generated its own dub. At **00:17**, the fully hosted run uses Zhixia for 之夏. The second run uses Summer from a [glossary](../dubbing-api.md#review). At **00:20**, listen for the interruption and watch whose lips move as the speaker changes.
+Each version starts with the same video and generates a fresh dub.
+
+- **00:17 · Character names.** The all-cloud version uses “Zhixia” for 之夏. The Seed Audio version with local lip sync uses “Summer” from a [glossary](../dubbing-api.md#review).
+- **00:20 · An interruption.** Compare where the first speaker breaks off and when the other character’s lips start moving.
 
 <a id="review"></a>
 
-### Editing two lines
+### Before and after review
 
 [Local draft](cake.en.mp4) · [After review](cake.edit.en.mp4) · [Screen recording](studio.mp4)
 
@@ -34,57 +37,58 @@ Each run started from the same original video and generated its own dub. At **00
 | 哦，原来是给…… | Oh, so it's for you. | Oh, so it was for... |
 | 你很闲？ | You're so free. | Got nothing better to do? |
 
-These two clips come from a separate project in the local editor. We revised two lines, reran voice synthesis, auditioned the comeback and exported the scene. All eight lines were voiced again. The recording skips the wait.
+We opened a separate project in the local editor and changed two lines. Rerunning voice synthesis generated all eight lines again. We listened to the second line before exporting the scene. The recording skips the wait.
 
-The [Seed Audio script demo](cake.seed-script.en.mp4) uses a [revised English SRT](../dubbing-api.md#review). Listen for “That cake was incredible.” at **00:04** and “I'm saving it for you.” at **00:10**. We deliberately changed the story to check whether the dub followed the script.
+For the [Seed Audio script demo](cake.seed-script.en.mp4), we changed two lines in the [English SRT](../dubbing-api.md#review) to check how closely the dub follows the script. Listen for “That cake was incredible.” at **00:04** and “I'm saving it for you.” at **00:10**.
 
 <a id="soundtrack"></a>
 
-### Lip sync with an approved mix
+### Lip sync with an existing mix
 
-For both clips, we supplied the original video with dialogue and a time-aligned English mix, without subtitles. [Commands](../dubbing-api.md#mix) · [Lip sync coverage](../verification.md#soundtrack)
+Both clips use the original video with dialogue and a time-aligned English mix. We supplied no subtitles. [Commands](../dubbing-api.md#mix) · [Lip sync coverage](../verification.md#soundtrack)
 
 | Original | Hosted TBDub | What to watch |
 | --- | --- | --- |
-| [Drama](../../examples/dialogue.mp4) | [English dub](cake.lipsync.en.mp4) | The red-haired speaker on the right at **00:13**, then the dark-haired speaker on the left at **00:23**. |
-| [Interview](interview.zh.mp4) | [English dub](interview.lipsync.en.mp4) | The change of speaker across the cut at **00:17**. |
+| [Animated drama](../../examples/dialogue.mp4) | [English dub](cake.lipsync.en.mp4) | The red-haired character on the right speaks at **00:13**. The dark-haired character on the left speaks at **00:23**. |
+| [Two-person interview](interview.zh.mp4) | [English dub](interview.lipsync.en.mp4) | The speaker changes as the camera cuts at **00:17**. |
 
-You can also [supply timed lines](../services.md#soundtrack). This [local lip sync demo](cake.mix.en.mp4) uses a separate Seed Audio 1.5 mix with [eight hand-timed lines](../../examples/dialogue.en.jsonl).
+You can also [include timestamps](../services.md#soundtrack). This [local lip sync example](cake.mix.en.mp4) uses a separate Seed Audio 1.5 mix with [eight hand-timed lines](../../examples/dialogue.en.jsonl).
 
-## Follow the speaker across a cut
+## Short drama and interview · Dialogue across cuts
 
-| Dry cleaner · English → Spanish | Interview · Mandarin → English |
+| Short drama · English → Spanish | Two-person interview · Mandarin → English |
 | --- | --- |
 | [![A customer at the counter](counter.es.jpg)](counter.es.mp4) | [![Two speakers in an interview](interview.en.jpg)](interview.en.mp4) |
 | [English](counter.en.mp4) · [Local Spanish](counter.es.mp4) · [Existing Spanish mix](counter.mix.es.mp4) | [Mandarin](interview.zh.mp4) · [Automatic English dub](interview.en.mp4) · [Studio revision](interview.edit.en.mp4) |
 | **00:07–00:12** The customer realizes someone is wearing the skirt she just tugged on. Follow the voice through the reaction shot. | **00:05–00:09** Watch the handoff between speakers. At **00:21**, listen for the laugh after the guest says she would still pick him. |
 
-[Watch the interview edit](interview-studio.mp4). We searched for “又没说换人” in the speech output, changed the line to “I said later. I'd still pick him.” and listened before exporting. The recording skips processing waits. The automatic example came from the regular workbench. Studio starts a separate project from the source, so wording and voices may vary.
+- **Interview.** The automatic dub came from the local workbench. We opened a new Studio project with the original clip, found “又没说换人” and changed the line to “I said later. I'd still pick him.” [Watch the edit, playback and export](interview-studio.mp4). The recording skips processing time. The projects generate their own dialogue and voices, so both can vary.
 
-In both Spanish versions, two lines kept the original picture throughout. Check who is visible at each cut. You can review speaker assignments in Studio.
+- **Short drama.** Both Spanish versions have two lines where the audio changed and the picture stayed the same. If a face is obscured or the wrong speaker was selected, check the speaker assignments in Studio.
 
-## One podcast in two languages
+## Podcast · English → Mandarin and Japanese
 
 [Original English](podcast.en.mp4) · [Mandarin](podcast.zh.mp4) · [Japanese](podcast.ja.mp4)
 
 <a href="podcast.zh.mp4"><img src="podcast.zh.jpg" width="176" alt="A story about folding towels" /></a>
 
-Eleven seconds, one breath. Listen for the pause before the punchline about folding the same towel. Compare mouth corners and jaw movement across languages.
+The original clip lasts about 11 seconds. Compare the pause before the punchline about folding the same towel, then watch how the speaker’s mouth and jaw move in each dub.
 
-## Close-ups, gestures and small faces
+## Close-ups, hand gestures and wide shots
 
 | Source | Local dub | Where to look |
 | --- | --- | --- |
 | [Late-night radio · Korean](radio.ko.mp4) | <a href="radio.en.mp4"><img src="radio.en.jpg" width="88" alt="Radio" /></a><br> [English](radio.en.mp4) | **00:08** The pause before the last line. Check the hairline against the dark backdrop. |
-| [Email joke · English](email.en.mp4) | <a href="email.fr.mp4"><img src="email.fr.jpg" width="88" alt="Podcast" /></a><br> [French](email.fr.mp4) | **00:04** Three exclamation marks. Watch the teeth and mouth corners. |
-| [Serum review · Mandarin](review.zh.mp4) | <a href="review.en.mp4"><img src="review.en.jpg" width="88" alt="Product" /></a><br> [English](review.en.mp4) | **00:06–00:12** The presenter lifts the bottle and moves a hand near her face. |
-| [Color lesson · Mandarin](lesson.zh.mp4) | <a href="lesson.es.mp4"><img src="lesson.es.jpg" width="156" alt="Lesson" /></a><br> [Spanish](lesson.es.mp4) | **00:10** Follow the 60/30/10 rule from a wider shot. |
+| [Podcast · English](email.en.mp4) | <a href="email.fr.mp4"><img src="email.fr.jpg" width="88" alt="Podcast" /></a><br> [French](email.fr.mp4) | **00:04** Three exclamation marks. Watch the teeth and mouth corners. |
+| [Product review · Mandarin](review.zh.mp4) | <a href="review.en.mp4"><img src="review.en.jpg" width="88" alt="Product" /></a><br> [English](review.en.mp4) | **00:06–00:12** The presenter lifts the bottle and moves a hand near her face. |
+| [Video lesson · Mandarin](lesson.zh.mp4) | <a href="lesson.es.mp4"><img src="lesson.es.jpg" width="156" alt="Lesson" /></a><br> [Spanish](lesson.es.mp4) | **00:10** Follow the 60/30/10 rule from a wider shot. |
 | [Stage talk · Mandarin](stage.zh.mp4) | <a href="stage.en.mp4"><img src="stage.en.jpg" width="156" alt="Stage" /></a><br> [English](stage.en.mp4) | **00:06** Listen for the pause. This one required [disabling turn merging](../services.md#separate). |
 
-## How these clips were made
+## How we made the demos
 
-The earlier local samples use Qwen3.5-9B, Qwen3-TTS 1.7B and LightX2V running TBDub Student in BF16 at 512 pixels. For the two existing mixes, we took the dubbed audio alone, timed the lines by hand and rendered the picture again from the original. These earlier examples used a different setup from the latest [standalone tests without cues](../verification.md#routes).
+- **Local models.** The earlier clips used Qwen3.5-9B for translation, Qwen3-TTS 1.7B for speech and TBDub Student running in LightX2V at 512 pixels in BF16.
+- **Existing mixes.** For two earlier demos, we kept the dubbed audio, timed each line by hand and ran lip sync on the original video. See the [latest tests without subtitles](../verification.md#routes) for results with automatic timing.
 
-These are compressed previews. Landscape videos are 540 or 720 pixels high, portrait clips 960 pixels high. Source encodes and generation runs can differ. See [verification notes](../verification.md) for settings and timings.
+- **Preview resolution.** We compressed the videos for streaming. Landscape clips are 540 or 720 pixels high and portrait clips are 960 pixels high. Source encodes and settings vary. See the [test results](../verification.md) for details.
 
-**Earlier demo** [Chinese source](https://github.com/user-attachments/assets/83d17d3e-f1da-455e-b217-6ded433ff221) · [English version](https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e). These two links are from the earlier README and were outside this test.
+- **Earlier demo.** The [Mandarin original](https://github.com/user-attachments/assets/83d17d3e-f1da-455e-b217-6ded433ff221) and [English dub](https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e) from the original README weren’t part of this test.

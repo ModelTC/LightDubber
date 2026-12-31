@@ -1,32 +1,39 @@
-# Finished mixes, queue clients and model services
+# Local services and job management
 
 [Single-GPU setup](installation.md) · [简体中文](services.zh-CN.md)
 
-Run these commands from a native installation. The first two sections assume `./lightdubber start` is running. Adjust paths, GPU IDs and ports to match the host.
+If `./lightdubber start` is running, you can [sync an existing soundtrack](#soundtrack) right away. To manage each model yourself, see [Start the services separately](#standalone-services).
+
+Except for the Docker example, run these commands from the root of a native installation. Adjust paths, GPU IDs and ports for your machine.
 
 <a id="soundtrack"></a>
 
-## Match an approved dub to the original video
+## Sync lips to an existing soundtrack
 
-Keep the dialogue in the source video. Use a complete `mix.wav` with new dialogue, music and ambience. Align the start of both recordings. Choose one command below, or use [hosted lip sync](dubbing-api.md#mix).
+Keep the original dialogue in the video. Prepare a `mix.wav` with the new dialogue, music and ambience, starting at the same point as the video. Choose either command below or use [cloud lip sync](dubbing-api.md#mix).
 
 ```bash
 ./lightdubber lipsync input.mp4 --audio mix.wav --output outputs/synced.mp4
 ./lightdubber lipsync input.mp4 --audio mix.wav --subtitles cues.jsonl --output outputs/timed.mp4
 ```
 
-**Check the result.** In the matching `.lipsync.json` report, `rendered` lists the edited intervals. The `audio_only` entries explain which intervals kept the original picture. If no interval was rendered, the CLI keeps the video and report and exits with an error.
+- **Check the result.** Open the `.lipsync.json` report next to the video. The `rendered` list shows where lip sync ran. The `audio_only` entries explain why other intervals kept the original picture. If no interval was rendered, the CLI returns an error and keeps the video and report.
 
-**Without subtitles**, LightDubber compares speech timing in the two tracks and looks for the speaker in each shot. Overlapping voices, off-screen dialogue or shifted timing can leave a line with new audio only. To supply timing, use SRT or JSONL cues. [See the drama and interview without cues](demos/README.md#soundtrack)
+- **Without subtitles.** LightDubber compares speech timing in both tracks to identify the speaker in each shot. Overlapping voices, off-screen dialogue or timing differences can leave some lines with only the audio replaced. [See the drama and interview examples](demos/README.md#soundtrack).
+- **With subtitles.** Supply timestamps in SRT or JSONL. This is especially useful when the camera cuts between speakers.
 
-**With a finished soundtrack and a timed script**, supply the line timings as well. This is a better starting point for dialogue scenes with cuts. Save the translated script as UTF-8 `cues.jsonl`, one object per line. Times are seconds in the replacement mix. Here are two lines from the sample.
+### Import line timings
+
+Save the translated script as `cues.jsonl` in UTF-8, one object per line. The `start` and `end` fields give the time in seconds from the start of the mix. Here are two lines from the demo.
 
 ```json
 {"start": 4.01, "end": 5.55, "text": "I should have ordered another slice."}
 {"start": 7.04, "end": 7.74, "text": "Have mine."}
 ```
 
-Keep the local model services running. Wait until the other jobs finish. This command bypasses the web queue and needs memory for its own worker on a GPU reserved for this run. Omit the first line if you already have a PCM WAV.
+Put cues in chronological order. Each cue should cover just one speaker’s turn. Split a cue where the speaker changes. Match the length of the mix to the video as closely as possible. The importer rejects large differences.
+
+Leave the model services running and wait for other jobs to finish. This command bypasses the web queue and starts its own worker. Reserve a GPU with enough free memory and set its ID below. Skip the first line if you already have a PCM WAV.
 
 ```bash
 ffmpeg -i mix.m4a -vn -ar 48000 -ac 2 -c:a pcm_s16le mix.wav
@@ -37,13 +44,14 @@ ffmpeg -i mix.m4a -vn -ar 48000 -ac 2 -c:a pcm_s16le mix.wav
   --output outputs/approved-mix
 ```
 
-Look for `outputs/approved-mix/final.mp4`. The pipeline analyzes the original speakers and uses the supplied mix directly. Put cues in order. Each cue should overlap only one source turn. Split a cue at the speaker change if it spans two people. Keep the mix and video the same length. The importer rejects large timing differences.
+LightDubber identifies the speakers in the source video and uses your mix directly. The result is `outputs/approved-mix/final.mp4`.
 
-Read `video_mode` in `report.json` and look for intervals with `action` set to `tbdub` and `status` set to `complete` in `render/render_manifest.json`. An `audio_only` result keeps the original picture. A `partially_lip_edited` result edits some intervals. Review each cut to check who is speaking and how the performance looks.
+- **Overall result.** Look up `video_mode` in `report.json`. With `audio_only`, the entire picture stays intact. With `partially_lip_edited`, only some intervals have new lip movements.
+- **Individual shots.** In `render/render_manifest.json`, find intervals where `action` is `tbdub` and `status` is `complete`. Play those shots back to check the speaker and mouth movements.
 
-### Recreate the strawberry cake scene in Docker
+### Run the animated drama demo in Docker
 
-Start the [workbench](installation.md#local), wait for `healthy` and let other jobs finish. These commands take just the audio from the [English cut](demos/cake.mix.en.mp4). Face motion is generated from the [Chinese source](../examples/dialogue.mp4) and [eight timed lines](../examples/dialogue.en.jsonl). You can run this without a dubbing API key.
+Start the [workbench](installation.md#local) and wait for the container to report `healthy` and any running jobs to finish. The commands below extract audio from the [English dub](demos/cake.mix.en.mp4), then sync the [Mandarin video](../examples/dialogue.mp4) to [eight timed lines](../examples/dialogue.en.jsonl). No dubbing API key is needed.
 
 ```bash
 docker compose cp examples/dialogue.mp4 lightdubber:/app/outputs/dialogue.mp4
@@ -59,13 +67,15 @@ docker compose exec -T -e HF_HUB_OFFLINE=1 -e OMP_NUM_THREADS=6 -e OPENBLAS_NUM_
   --output outputs/timed-demo
 ```
 
-Watch `outputs/timed-demo/final.mp4` around the speaker change at 00:20. Our run rendered eight intervals, covering five lines fully and three in part. Pick a new WAV filename and output directory for a second run.
+Open `outputs/timed-demo/final.mp4` and check the speaker change at **00:20**. In our run, eight rendered intervals covered five lines in full and three in part. For another run, choose a new WAV filename and output directory.
 
 <a id="separate"></a>
 
-## Retry a continuous speech as separate turns
+## Retry a translation with turn merging off
 
-On the stage sample the model returned three individual arrays for one turn. The expected response is one array. A plain retry repeated the failure. If the diagnostic shows the same issue, try a fresh output directory and disable merging for that job. The public entry point for this option is `main.py`. Run it with the same GPU and service precautions as the soundtrack example.
+In the stage talk demo, the model returned a separate array for each of three sentences in one turn. The parser expected a single array, so a retry with the same settings failed again.
+
+If your logs show the same error, keep the original job and choose a new output directory. Use `main.py` to disable merging for this run. Reserve the GPU and memory as in the soundtrack example.
 
 ```bash
 .runtime/main/bin/python main.py --config outputs/local/latest/config.json --gpu 0 \
@@ -73,9 +83,9 @@ On the stage sample the model returned three individual arrays for one turn. The
   --output outputs/separate-turns
 ```
 
-## Retrieve a job after disconnecting
+## Retrieve results after a disconnect
 
-Use `./lightdubber translate` for an ordinary upload. For a batch, save a receipt when submitting.
+Use `./lightdubber translate` for a single video. For batch processing, save a receipt for each job when you submit it.
 
 ```bash
 mkdir -p outputs
@@ -85,11 +95,14 @@ mkdir -p outputs
   --request-id sample-en-01 --receipt outputs/sample-en-01.json
 ```
 
-Reconnect to the same service with the same command. Give each new job a fresh ID and receipt. Receipts contain session credentials and belong in private storage. Add `--no-sync-lips` to keep the original picture. For an existing mix, replace `--target-language en` with `--output-mode lipsync --target-audio mix.wav`.
+Reconnect to the same service and repeat the command. **Receipts contain session credentials. Keep them in a private directory.** Give each new job a fresh ID and receipt.
 
-## Assign different GPUs to different stages
+- **Replace the audio.** Add `--no-sync-lips` to keep the picture intact. To export just a WAV, also add `--output-type audio`.
+- **Use an existing mix.** Replace `--target-language en` with `--output-mode lipsync --target-audio mix.wav`.
 
-Run `./lightdubber setup` first. Use `scripts/serve.sh` for separate control over processes. Set these paths in each shell.
+## Assign GPUs by stage
+
+Run `./lightdubber setup` once. The examples below use `scripts/serve.sh` to control each process separately. Set these paths in each terminal.
 
 ```bash
 export MODEL_DIR="$PWD/models" DUB_RUN_ROOT="$PWD/outputs"
@@ -105,24 +118,26 @@ Stop the single-GPU service before starting the example below. It uses GPU 0 for
 TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local
 ```
 
-- `DUB_GPUS=2,3` adds a video worker GPU. The workbench uses `DUB_JOBS_PER_GPU` to set job slots per GPU. The legacy script defaults to four, the single-GPU launcher to one. Slots include jobs waiting on another stage. Measure peak memory before increasing concurrency.
-- `TBDUB_GPUS=1,4` starts two independent replicas. The first HTTP and metrics ports are 18441 and 18442, the next pair 18443 and 18444. This setting does not shard a model.
-- Use [`./lightdubber start --low-vram`](installation.md#low-vram) to load models in stages in the fully local workbench. Setting only `DUB_LOW_VRAM=1` keeps the translation service resident.
-- `DUB_LOW_VRAM` coordinates separation and rendering on a shared GPU. Independent processes using this mode must lock the same `DUB_VRAM_LOCK` file per GPU. Sequence parallelism requires a separate configuration.
-- `scripts/serve_gpu.py` uses the [FP8 configuration](../configs/tbdub_fp8_l40s.json), a separate bundle that may require access and compatible attention kernels. Keep this bundle separate from the public Student weights used in the single-GPU examples.
+- **Concurrent jobs.** Add a worker GPU with `DUB_GPUS=2,3`. The workbench reads `DUB_JOBS_PER_GPU` to set the number of slots per GPU. The legacy script defaults to four and the single-GPU launcher to one. Jobs waiting on another stage still occupy a slot. Measure peak memory before raising the limit.
+- **Lip sync replicas.** `TBDUB_GPUS=1,4` starts two independent replicas. Each needs an HTTP port and a metrics port. The first pair is 18441 and 18442, the second 18443 and 18444. Splitting one model across GPUs requires separate configuration.
+- **Low VRAM mode.** Use [`./lightdubber start --low-vram`](installation.md#low-vram) to load the local models in stages. With `DUB_LOW_VRAM=1` alone, the translation service stays in memory.
+- **Shared GPU.** `DUB_LOW_VRAM` coordinates memory use during separation and lip sync. Processes sharing a GPU in this mode must use the same `DUB_VRAM_LOCK` file. Sequence parallelism uses a different setup.
+- **Dedicated FP8 weights.** `scripts/serve_gpu.py` uses a [separate FP8 configuration](../configs/tbdub_fp8_l40s.json). You may need permission to download the weights and compatible attention kernels to run them. Store these weights separately from the public Student weights in the single-GPU examples.
 
-## Start the three services independently
+<a id="standalone-services"></a>
 
-Skip services you already run. These examples assume the processes can use the same loopback network and read job media at identical absolute paths.
+## Start the services separately
 
-**Translation**
+Skip any service you already run. The processes must be able to reach one another over loopback and read job files at the same absolute paths.
+
+### 1. Translation
 
 ```bash
 GPU_ID=0 PORT=18440 MODEL_PATH="$MODEL_DIR/Qwen3.5-9B" MODEL_NAME=qwen35-dubbing \
   bash scripts/serve_translation.sh
 ```
 
-**Lip sync**
+### 2. Lip sync
 
 ```bash
 GPU_ID=1 PORT=18441 METRIC_PORT=18442 MODEL_PATH="$MODEL_DIR/tbdub" \
@@ -130,9 +145,9 @@ GPU_ID=1 PORT=18441 METRIC_PORT=18442 MODEL_PATH="$MODEL_DIR/tbdub" \
   bash scripts/serve_lipsync.sh
 ```
 
-**Workbench**
+### 3. Workbench
 
-Check that the model list contains `qwen35-dubbing` and the lip-sync server is healthy. Generate the file once. `configure.py` protects existing files by default.
+Before starting the workbench, check that the model list includes `qwen35-dubbing` and the lip sync server is healthy. Generate the config once. By default, `configure.py` preserves existing files.
 
 ```bash
 curl --noproxy '*' -fsS http://127.0.0.1:18440/v1/models
@@ -145,11 +160,13 @@ mkdir -p outputs/attached
 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local --config outputs/attached/config.json
 ```
 
-To run the editor, replace `local` with `studio` on the last line. The legacy script uses port 18321 for Studio. With `--config`, Ctrl+C stops the attached frontend and leaves your independent services running. LightLLM users can run `bash scripts/install.sh --translation lightllm` separately, set `LIGHTLLM_PYTHON` and `TRANSLATION_BACKEND=lightllm` and select the same backend in the config.
+- **Studio.** Replace `local` with `studio` on the last line to start the editor. The legacy script uses port 18321.
+- **Existing services.** Connect with `--config`. Ctrl+C stops only the services started by this process.
+- **LightLLM.** Run `bash scripts/install.sh --translation lightllm` separately. Set `LIGHTLLM_PYTHON` and `TRANSLATION_BACKEND=lightllm`, then select the same backend in your config.
 
 ## Use another translation provider
 
-Set `LLM_BASE_URL` and `LLM_MODEL_ID`. Supply `LIGHTDUBBER_LLM_API_KEY` and `LIGHTX2V_API_KEY` through the environment. Store only variable names in the config. This example uses the independent lip-sync server above. Calls may incur fees.
+Set `LLM_BASE_URL` and `LLM_MODEL_ID`. Pass `LIGHTDUBBER_LLM_API_KEY` and `LIGHTX2V_API_KEY` as environment variables. **Store only the variable names in the config.** The example reuses the lip sync server above. External API calls may incur charges.
 
 ```bash
 "$DUB_PYTHON" scripts/configure.py --models "$MODEL_DIR" --python "$DUB_PYTHON" \
@@ -163,19 +180,19 @@ For a preset voice on a compatible endpoint use `--tts-backend openai_compatible
 
 <a id="operations"></a>
 
-## Data and operations
+## Queues, logs and access
 
-- The queues live in `outputs/local/data`, `outputs/api/data` and `outputs/studio/data`. Set `DUB_DATA_DIR` to override one location. Keep concurrent instances on separate queues. See `outputs/<mode>/latest/` for effective settings and logs.
-- Inspect `data/worker_slot<slot>.log`, `data/model_scheduler.log` and `data/jobs/<id>/pipeline.log` for workbench jobs. In Studio, open the node logs or inspect `studio/data/workflows/<id>/runs/<id>/worker.log`.
-- The workbench shares models across jobs and batches lines with similar generation budgets. A running batch may finish after cancellation. In `timings.json`, `translation` sums request latencies and `translation_wall` measures elapsed batch time.
-- Subtitles follow the final retimed speech. When word alignment is unavailable, the output uses text segments without inventing target word timestamps.
-- Prefer SSH forwarding for personal use. The legacy `--public` flag can expose the web service via cloudflared. Anyone with the link can submit work against your resources and API accounts. Put access controls in place before sharing.
+- **Queues.** The three entry points use `outputs/local/data`, `outputs/api/data` and `outputs/studio/data`. Set `DUB_DATA_DIR` to change a location. Give concurrent instances separate queues. Check `outputs/<mode>/latest/` for the active settings and logs.
+- **Logs.** For workbench jobs, inspect `data/worker_slot<slot>.log`, `data/model_scheduler.log` and `data/jobs/<id>/pipeline.log`. In Studio, start with the node logs, then open `studio/data/workflows/<id>/runs/<id>/worker.log`.
+- **Batches and timing.** The workbench shares models across jobs and groups lines with similar generation budgets. The current batch may finish after cancellation. In `timings.json`, `translation` adds up individual request times. `translation_wall` measures elapsed time for the concurrent batch.
+- **Subtitle timing.** Subtitles follow the final dub. If word alignment fails, LightDubber keeps the text segments and omits word timestamps.
+- **Access.** Use SSH forwarding for personal access. The legacy `--public` flag can expose the workbench through cloudflared. Anyone with the link can submit jobs that use your GPU and API credits. Configure access controls before sharing.
 
 [Troubleshooting](installation.md#logs) · [Studio guide in Chinese](studio.md) · [Test coverage](verification.md)
 
 <a id="code"></a>
 
-## Code map
+## Code guide
 
 | Question | Entry points |
 | --- | --- |
@@ -186,7 +203,7 @@ For a preset voice on a compatible endpoint use `--tts-backend openai_compatible
 | How is a face selected and composited? | [Lip-sync planner](../stages/lipsync/) and [export](../stages/postprocess/run.py) |
 | What can the editor reuse? | [Default graph](../workflow/templates.py), [execution engine](../workflow/engine.py) and [Studio](../studio/) |
 
-Run both commands at the repository root. The second runs speech tests that require the separate TTS environment.
+Run both test commands from the repository root. The second uses the separate TTS environment to run speech tests skipped by the main environment.
 
 ```bash
 .runtime/main/bin/python -m unittest discover -s tests -v

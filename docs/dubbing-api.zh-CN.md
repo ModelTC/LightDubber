@@ -1,23 +1,25 @@
-# 用 LightX2V API 翻译视频和同步口型
+# LightX2V API 视频翻译与口型同步
 
 [首页](../README.zh-CN.md) · [English](dubbing-api.md) · [本地安装](installation.zh-CN.md)
 
-以下示例都用仓库里的 [25 秒短剧](../examples/dialogue.mp4)。在仓库根目录执行命令。只跑本地版可直接用[默认服务](installation.zh-CN.md#native)，无需设置平台密钥。
+可以把整条视频交给云端，也可以只调用翻配或口型同步服务。以下命令均在仓库根目录运行，使用同一段 [25 秒中文漫剧](../examples/dialogue.mp4)。[全本地部署](installation.zh-CN.md#native)无需平台密钥。
 
-| 你已经有 | 要做什么 | 需要本地 GPU 吗 |
+| 使用场景 | 运行方式 | 本地 GPU |
 | --- | --- | --- |
-| 中文原片 | [直接得到英文成片](#cloud) | 不需要 |
-| 本地工作台 | [只用 Seed Audio 翻配，或只用云端 TBDub](#hybrid) | 本地步骤需要 |
-| 定稿混音 | [只做口型](#mix) | 可选 |
-| 人名表或校对稿 | [先审译音，再出成片](#review) | 下方示例不需要 |
+| 没有本地 GPU | [云端翻配和口型同步](#cloud) | 无需 |
+| 只想调用一项云端服务 | [云端翻配、本地对口型，或本地翻配、云端对口型](#hybrid) | 本地步骤需要 |
+| 已有配音 | [单独同步口型](#mix) | 仅本地同步时需要 |
+| 需要统一译名或校对台词 | [用术语表生成配音，试听后再出片](#review) | 下方示例无需 |
 
 [断线后取回结果](#resume) · [LightX2V Studio 官网](https://x2v.light-ai.top/)
 
 <a id="cloud"></a>
 
-## 一次提交翻配和口型
+## 全云端翻译与配音
 
-先运行 `ffprobe -version`。云端示例只需要 Python 3、ffprobe 和一个 LightX2V API 密钥。无需启动工作台、下载权重或安装 CUDA。以下命令使用 Bash。
+使用 Python 3、ffprobe 和 LightX2V API 密钥即可完成翻译、配音和口型同步。全云端运行无需安装 CUDA、下载权重或启动工作台。
+
+在 Bash 中运行 `ffprobe -version` 确认安装成功，再用以下命令查询英文配音版的费用。
 
 ```bash
 read -rs -p 'LightX2V API key: ' LIGHTX2V_API_KEY
@@ -27,20 +29,27 @@ echo
   --include audio subtitles.srt subtitles.jsonl --output outputs/hosted.mp4 --quote
 ```
 
-`--quote` 不上传音视频，也不创建任务。它读取本地媒体信息，发送时长、尺寸和任务参数。若指定了校对稿、字幕或词表，这些内容也会送去校验。确认报价和素材授权后，把 `--quote` 换成 `--yes`。本例只提交一个带口型的翻配任务，交付 MP4、完整背景混音 WAV、英文 SRT、逐句 JSONL 和口型报告。
+- **查询费用**　`--quote` 只发送视频尺寸、时长和任务参数，不上传音视频，也不创建任务。若提供校对稿、字幕或术语表，询价时会一并发送给平台校验。
+- **提交任务**　确认费用和素材授权后，将 `--quote` 换成 `--yes`。翻译、配音和口型同步只需提交一次。
+- **下载结果**　成片保存在 `outputs/hosted.mp4`。同一目录还会保存含背景音的 WAV 混音、英文 SRT、带时间码的逐句 JSONL 和口型报告。
 
-- `--dub seed` 使用 Seed Audio。改用 `--dub lightdubber-api` 可调用平台上的 LightDubber。可用语言和产物由服务端声明。请先询价确认所选服务支持这套参数。
-- 默认请求 LightX2V。自定义服务用 `LIGHTX2V_API_URL` 或 `--api-url` 设置 HTTPS 站点根地址，不要附加 `/api/v1`。只向可信服务发送密钥。命令行也支持本机回环地址。
-- `--lipsync off` 和 `--no-sync-lips` 都保留原画面并换音。只要 WAV 时用 `--output-type audio`，不要同时开启口型。
-- `--backend api` 属于[本地服务启动参数](installation.zh-CN.md#api)，控制逐句翻译和语音合成，和这里按整条视频提交的任务分开配置。
+**常用参数**
 
-[播放一次提交的英文成片](demos/cake.seed-api.en.mp4)
+- **翻配模型**　`--dub seed` 使用 Seed Audio，`--dub lightdubber-api` 使用云端 LightDubber。询价时可确认模型是否支持所选语言和输出格式。
+- **服务地址**　默认调用 LightX2V。通过 `LIGHTX2V_API_URL` 或 `--api-url` 指定其他可信服务时，填写 HTTPS 站点根地址，省略 `/api/v1`。本机测试也支持回环地址。请勿将密钥发送到不可信的服务。
+- **输出格式**　`--lipsync off` 或 `--no-sync-lips` 保留原画面，只换音轨。仅需 WAV 混音时，使用 `--output-type audio` 并关闭口型同步。
+- **逐句翻译**　`--backend api` 是[本地工作台的启动参数](installation.zh-CN.md#api)，用于逐句调用翻译和语音服务。上面的整片翻译命令无需设置该参数。
+
+[播放英文配音版](demos/cake.seed-api.en.mp4)
 
 <a id="hybrid"></a>
 
-## 只把一步交给平台
+## 混合部署
 
-先按上节设置 `LIGHTX2V_API_KEY`，再启动[本地服务](installation.zh-CN.md#native)。**只写 `--dub seed` 时，默认仍在本地做口型。** 下列命令选择所需的一条，确认估价后再替换为 `--yes`。两种方式都用原片做口型。
+设置 `LIGHTX2V_API_KEY` 并[启动本地服务](installation.zh-CN.md#native)后，选择以下一种方式。两种方式都使用原片同步口型。
+
+- **云端翻配，本地对口型**　上传原片，下载混音和逐句时间码，用本地 TBDub 同步口型。使用 `--dub seed` 时，口型默认在本地运行。将其换成 `--dub lightdubber-api` 即可使用云端 LightDubber 翻配。
+- **本地翻配，云端对口型**　在本地生成配音，将原片、混音和带时间码的台词发送给云端 TBDub。
 
 ```bash
 # 上传原片，取回完整译音和逐句时间，再用本地口型模型
@@ -52,36 +61,37 @@ echo
   --output outputs/local-api.en.mp4 --quote
 ```
 
-第二条初次询价按原片时长估算。混音完成后会按实际音频时长重新询价。
+确认报价后，将所选命令中的 `--quote` 换成 `--yes`。第二种方式先按原片时长估价，混音完成后再按实际音频时长询价。
 
-每种语言用独立的输出名和回执。省略 `--output` 时，文件名自动带语言代码。本地翻配后接云端口型时，若回执中的目标语言不同，或旧回执没有记录语言，命令会停止。保留旧回执，先核对原任务再决定是否另开任务。
+每种语言使用独立的输出文件和任务回执。省略 `--output` 时，文件名自动包含语言代码。本地翻配后调用云端口型时，如果回执中的语言不匹配或旧回执缺少语言记录，命令会停止。请保留回执，核对原任务后再决定是否新建任务。
 
-[Seed 翻配、本地口型](demos/cake.seed-local.en.mp4)这次还加了 `--dubbing-config glossary.json`，使用[下方的词表](#review)。[本地翻配、云端口型](demos/cake.local-api.en.mp4)使用第二条命令。
+[云端翻配、本地口型示例](demos/cake.seed-local.en.mp4)在第一条命令中加了 `--dubbing-config glossary.json`，使用[下文的术语表](#review)。[本地翻配、云端口型示例](demos/cake.local-api.en.mp4)使用第二条命令。
 
 <a id="mix"></a>
 
-## 已有配音，只做口型
+## 为已有配音同步口型
 
-把定稿混音保存为 `mix.wav`，包含对白、音乐和环境声。原片和混音的起点要对齐。用这条命令询价，确认后换成 `--yes`。提交时会上传原片和混音，不重复翻译或合成声音。
+将对白、音乐和环境声混成 `mix.wav`，与原片起点对齐。以下命令先询价，确认后将 `--quote` 换成 `--yes`。平台会接收原片和混音，直接同步口型，无需重新翻译或配音。
 
 ```bash
 ./lightdubber lipsync examples/dialogue.mp4 --audio mix.wav --lipsync api \
   --output outputs/synced.mp4 --quote
 ```
 
-去掉 `--lipsync api --quote` 即使用本地服务。如果有逐句时间，可加 `--subtitles cues.srt` 或 `--subtitles cues.jsonl`。JSONL 每行写一条，例如  `{"start":4.0,"end":5.6,"text":"That cake was incredible."}`。时间以混音开始为零点，单位为秒。
+- **本地运行**　去掉 `--lipsync api --quote`，改用本地服务。
+- **导入字幕**　有逐句时间码时，可加 `--subtitles cues.srt` 或 `--subtitles cues.jsonl`。JSONL 每行对应一句，时间从混音开头算起，单位为秒。例如 `{"start":4.0,"end":5.6,"text":"That cake was incredible."}`。
 
-没有字幕时请保留原片对白。LightDubber 会对照两条音轨，按镜头判断每段发言对应哪张脸。成片时长取两者中较短的一方。
+请保留原片对白。多人同框时，字幕只能标出发言时间。LightDubber 会对照原声与混音，逐镜判断说话人。成片时长取视频和混音中较短的一方。
 
-检查 `synced.lipsync.json`。实际改过口型的时段在 `rendered` 里，只换音轨的时段在 `audio_only` 里。如果多人同框的原片已经静音，请先换回带原声的版本。字幕能标出说话时间，单靠时间无法确定谁在说话。
+查看 `synced.lipsync.json` 中的 `rendered` 和 `audio_only`，分别核对已同步口型和仅替换音轨的时段。
 
-不传字幕的样片有[多人短剧](demos/cake.lipsync.en.mp4)和[双人访谈](demos/interview.lipsync.en.mp4)。
+无需字幕的示例有[漫剧配音](demos/cake.lipsync.en.mp4)和[双人访谈](demos/interview.lipsync.en.mp4)。
 
 <a id="review"></a>
 
-## 统一角色名，试听后按稿配音
+## 统一译名与按稿配音
 
-样片第 17 秒提到「之夏」。Seed Audio 在这次测试中默认译为 Zhixia。加上词表后，第 6 句用的是 Summer。把词表存为 `glossary.json`。
+**1. 设置术语表**　漫剧第 17 秒提到「之夏」。Seed Audio 默认将其译为 Zhixia，加入术语表后，第 6 句使用了 Summer。将以下内容保存为 `glossary.json`，后续各集可以沿用这份文件。
 
 ```json
 {
@@ -100,16 +110,16 @@ echo
   --output outputs/draft.wav --quote
 ```
 
-确认报价后换成 `--yes`。听 `outputs/draft.wav`，对照原文 `outputs/draft.source.srt` 和译文 `outputs/draft.srt`。
+**2. 试听并校对**　将 `--quote` 换成 `--yes` 生成混音。试听 `outputs/draft.wav`，对照原文 `outputs/draft.source.srt` 和译文 `outputs/draft.srt`。
 
-**台词已定稿**，沿用 WAV 和逐句时间，只做口型。
+**3. 生成成片**　如果配音已确认，直接使用 WAV 和逐句时间码同步口型。
 
 ```bash
 ./lightdubber lipsync examples/dialogue.mp4 --audio outputs/draft.wav \
   --subtitles outputs/draft.jsonl --lipsync api --output outputs/approved.mp4 --quote
 ```
 
-**需要改词**，把修改后的目标语字幕另存为 `outputs/reviewed.srt`。使用 UTF-8 编码，按顺序编号，每句不超过 15 秒。时间不能重叠或超出原片。按稿配音会新建计费任务，请使用新输出名。
+如果需要改词，将校对后的目标语言字幕另存为 `outputs/reviewed.srt`。使用 UTF-8 编码，按顺序编号。每句最长 15 秒，时间段不能重叠或超出原片。按稿重新配音会创建新的计费任务，请指定新的输出文件名。
 
 ```bash
 ./lightdubber translate examples/dialogue.mp4 --to en --dub seed --lipsync api \
@@ -117,16 +127,22 @@ echo
   --output outputs/revised.mp4 --quote
 ```
 
-校对稿直接决定台词和时间，不能同时使用词表或索要原文字幕。检查 `revised.lipsync.json` 的 `rendered` 和 `audio_only`。前者记录实际贴回的区间，后者记录仅换音的区间和原因。零个贴回区间时，命令保留成片与报告并返回失败，便于检查镜头。
+按稿配音时，台词和时间以校对稿为准。此时不能同时传入术语表或请求原文字幕。
+
+查看 `revised.lipsync.json`。`rendered` 列出实际同步口型的时段，`audio_only` 说明哪些时段只换了声音及原因。如果没有任何时段完成口型同步，命令会返回失败，并保留成片和报告供排查。
 
 [播放按稿配音版](demos/cake.seed-script.en.mp4)。我们特意改写了第 1 句和第 4 句，返回的英文 SRT 与提交的校对稿一致。
 
 <a id="resume"></a>
 
-## 断线后取回结果
+## 断线续传与任务恢复
 
-云端命令在上传前写入 `<输出文件名>.task.json`（例如 `outputs/hosted.task.json`）。下载持续中断或链接过期时，命令会查询原任务，刷新一次链接后继续下载。若仍失败，保留回执，用相同参数和输出路径重跑即可续传，无需再次确认付费。命令会校验已下载文件的哈希。大文件的未完成分片保存在 `$XDG_STATE_HOME/lightdubber/downloads`（默认 `~/.local/state/lightdubber/downloads`），完成后自动清理。放弃下载时可以手动删除对应分片。也可用 `--receipt` 指定固定路径。
+上传前，命令行会保存任务回执 `<输出文件名>.task.json`，例如 `outputs/hosted.task.json`。可以用 `--receipt` 指定回执路径。**请保留回执，以便断线后继续下载。**
 
-- 未收到提交响应时，客户端用回执中的键查原任务。查不到时请先核实订单，保留回执。
-- 只有确认任务已失败后，才用同一命令加 `--retry-failed --yes` 请求恢复。修改输入或重配台词时请另起文件名。
-- 取消还在执行的云端任务可运行 `./lightdubber cancel outputs/hosted.task.json`。自定义服务须沿用原站点地址。
+下载中断或链接过期时，客户端会查询原任务并刷新一次链接。若仍未完成，请使用相同参数和输出路径重新运行，无需再加 `--yes`。客户端会校验已下载的文件并续传剩余内容。
+
+未完成的分片保存在 `$XDG_STATE_HOME/lightdubber/downloads`，默认路径为 `~/.local/state/lightdubber/downloads`。下载完成后自动清理。若决定放弃下载，可以手动删除对应分片。
+
+- **未收到提交响应**　客户端会用回执中的键查询原任务。查不到时，请保留回执并先核对订单。
+- **任务失败**　确认失败后，在原命令中加 `--retry-failed --yes` 请求恢复。更换素材或重新配音时请使用新文件名。
+- **取消任务**　运行 `./lightdubber cancel outputs/hosted.task.json` 可取消排队中或运行中的云端任务。自定义服务需沿用原站点地址。
