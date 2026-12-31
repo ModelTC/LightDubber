@@ -28,7 +28,7 @@ from web.service_profile import PROFILE_LABEL, job_models, service_profile
 from web.store import Settings, Store
 from web.uploads import STATIC, VIDEO_EXTENSIONS, create_upload_app, require_upload_space
 
-ARTIFACTS = {"final.mp4", "comparison.mp4", "source.txt", "translated.txt", "translated.srt", "report.json"}
+ARTIFACTS = {"mixed.wav", "final.mp4", "comparison.mp4", "source.txt", "translated.txt", "translated.srt", "report.json"}
 STAGES = {
     "prepare": "准备视频", "vision": "定位人物和说话画面", "identity": "关联人物身份",
     "fusion": "绑定人物与台词", "source_separation": "分离对白和背景音",
@@ -44,6 +44,13 @@ PROGRESS_STAGES = ["prepare", "vision", "identity", "audio_nemotron3", "fusion",
 STATS = ("translated", "preserved_original", "lip_edited", "partial_lip_edited", "audio_only")
 
 
+class Cue(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str = Field(min_length=1, max_length=4096)
+
+
 class JobInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     upload_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -52,6 +59,10 @@ class JobInput(BaseModel):
     target_language: str | None = Field(default=None, description="See /api/bootstrap target_languages.dubbing for this service")
     output_mode: str = Field(default="dubbing", pattern=r"^(dubbing|lipsync)$")
     sync_lips: bool = True
+    output_type: str = Field(default="video", pattern="^(audio|video)$")
+    export_audio: bool = False
+    reviewed: bool = False
+    input_subtitles: list[Cue] | None = Field(default=None, min_length=1, max_length=5000)
     dubbing_input: str | None = Field(default=None, pattern="^(speech|soundtrack)$")
     request_id: str | None = Field(default=None, min_length=1, max_length=128)
     profile: str = Field(default="modern", pattern=r"^modern$")
@@ -86,6 +97,8 @@ def public_video_result(report, state):
 
 
 def result_video_name(row, state):
+    if json.loads(row["options"]).get("output_type") == "audio":
+        return "mixed.wav"
     if state.get("result_mode") != "passthrough_original":
         return "final.mp4"
     suffix = Path(row["filename"]).suffix.lower()
@@ -96,6 +109,12 @@ def completed_details(row, state, report, output):
     details = {"result_video_file": result_video_name(row, state),
                "stats": {key: report.get(key, 0) for key in STATS},
                "stage_seconds": state.get("stage_seconds", {}), **public_video_result(report, state)}
+    if details["result_video_file"] == "mixed.wav":
+        details["result_audio_file"] = details.pop("result_video_file")
+    elif json.loads(row["options"]).get("export_audio"):
+        details["result_audio_file"] = "mixed.wav"
+    if "lipsync_report" in report:
+        details["lipsync_report"] = report["lipsync_report"]
     if "subtitle_track" in report:
         details["subtitle_track"] = report["subtitle_track"]
     if row["source_language"] == "auto":
@@ -105,7 +124,7 @@ def completed_details(row, state, report, output):
         languages = report.get("source_languages") or state.get("detected_source_languages", ())
         if languages:
             details["detected_source_languages"] = [code for code in languages if code in SOURCE_LANGUAGES]
-    if state.get("result_mode") == "passthrough_original" or report.get("video_mode") == "subtitles":
+    if not details.get("result_video_file") or state.get("result_mode") == "passthrough_original" or report.get("video_mode") == "subtitles":
         details["output_duration"] = row["duration"]
     else:
         timing = read_json(output / ("adaptive_duration.json" if row["duration_mode"] == "adaptive_video" else "compose.json"))
@@ -313,7 +332,7 @@ class Worker:
         job_id = row["id"]
         if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_bytes:
             raise RuntimeError("Insufficient disk space to start a queued job")
-        request = {"type": "run", "id": job_id, "source": str(self.store.upload_path(row["upload_id"])),
+        request = {**json.loads(row["options"]), "type": "run", "id": job_id, "source": str(self.store.upload_path(row["upload_id"])),
                    "dubbing_input": row["dubbing_input"], "source_filename": row["filename"], "keep_final_only": row["delivery"] is not None,
                    "output": str(self.store.output(job_id)), "source_language": row["source_language"],
                    "target_language": row["target_language"], "output_mode": row["output_mode"], "sync_lips": bool(row["sync_lips"]), "resume": True, "gpu": row["assigned_gpu"]}
@@ -344,6 +363,8 @@ class Worker:
             self.store.release_files(job_id)
             return
         success = result["ok"] and video.is_file() and video.stat().st_size > 0 and report.get("status") == "complete"
+        if json.loads(row["options"]).get("export_audio"):
+            success = success and (output / "mixed.wav").is_file()
         delivery = row["delivery"]
         if delivery is not None and success:
             artifacts = [video] if row["output_mode"] == "lipsync" else [video, output / "source.txt", output / "translated.txt"]
@@ -482,8 +503,8 @@ def create_app(settings=None, start_worker=True):
             details = (json.loads(row["delivery"]) if compact else
                        completed_details(row, state, read_json(output / "report.json"), output))
             public.update(details, stage="report", stage_label=STAGES["report"], progress=100)
-            result_name = details["result_video_file"]
-            allowed = {"source.txt", "translated.txt", "translated.srt", result_name} if compact else ARTIFACTS | {result_name}
+            result_name = details.get("result_video_file") or details["result_audio_file"]
+            allowed = {"source.txt", "translated.txt", "translated.srt", "mixed.wav", result_name} if compact else ARTIFACTS | {result_name}
             if compact:
                 original = output / store.original_name(row["filename"])
                 if original.is_file() and not original.is_symlink():
@@ -507,6 +528,16 @@ def create_app(settings=None, start_worker=True):
     def submit_job(body: JobInput, request: Request):
         owner = store.session(request, mutate=True)
         lipsync = body.output_mode == "lipsync"
+        if body.output_type == "audio":
+            if "sync_lips" in body.model_fields_set and body.sync_lips:
+                raise HTTPException(422, "Audio output cannot include lip sync")
+            body.sync_lips = False
+        if body.reviewed and body.dubbing_input != "soundtrack":
+            raise HTTPException(422, "Reviewed subtitles require a supplied soundtrack")
+        if (body.input_subtitles and not lipsync) or (lipsync and body.export_audio):
+            raise HTTPException(422, "Unsupported audio or subtitle option for this mode")
+        fields = {"input_subtitles", "output_type", "export_audio", "reviewed"}
+        options = json.dumps(body.model_dump(include=fields, exclude_defaults=True), sort_keys=True)
         if lipsync:
             if not body.sync_lips:
                 raise HTTPException(422, "视频对口型需要启用口型同步")
@@ -534,7 +565,8 @@ def create_app(settings=None, start_worker=True):
             row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
             if row is None:
                 return None
-            expected = body.model_dump(exclude={"request_id"})
+            expected = body.model_dump(exclude=fields | {"request_id"})
+            expected["options"] = options
             expected["target_language"] = body.target_language or ""
             if any(row[key] != value for key, value in expected.items()):
                 raise HTTPException(409, "请求标识已用于不同任务")
@@ -555,6 +587,11 @@ def create_app(settings=None, start_worker=True):
                 duration = probe_video(store.upload_path(body.upload_id), settings, require_audio=False)
                 audio_duration = probe_video(store.upload_path(body.audio_upload_id), settings, audio_only=True)
                 duration = min(duration, audio_duration)
+                previous = 0
+                for cue in body.input_subtitles or ():
+                    if not previous <= cue.start < cue.end <= duration + .001:
+                        raise HTTPException(422, "Subtitle outside the shared audio/video timeline")
+                    previous = cue.end
             else:
                 duration = probe_video(store.upload_path(body.upload_id), settings)
         require_upload_space(settings)
@@ -564,9 +601,9 @@ def create_app(settings=None, start_worker=True):
                 return previous
             check_uploads(db)
             store.capacity(db, owner)
-            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery,sync_lips,dubbing_input) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO jobs (id,owner,upload_id,audio_upload_id,source_language,target_language,output_mode,profile,duration_mode,duration,created_at,updated_at,delivery,sync_lips,dubbing_input,options) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (job_id, owner, body.upload_id, body.audio_upload_id, body.source_language, body.target_language or "",
-                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None, int(body.sync_lips), body.dubbing_input))
+                        body.output_mode, body.profile, body.duration_mode, duration, now, now, "{}" if settings.keep_final_only else None, int(body.sync_lips), body.dubbing_input, options))
             if body.dubbing_input:
                 inputs = store.output(job_id).parent / "dubbing-input"
                 inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -632,9 +669,9 @@ def create_app(settings=None, start_worker=True):
             passthrough = state.get("result_mode") == "passthrough_original"
         else:
             details = json.loads(row["delivery"])
-            result_name = details["result_video_file"]
+            result_name = details.get("result_video_file") or details["result_audio_file"]
             passthrough = details.get("translation_skipped") == "auto_detected_same_as_target"
-            allowed = {result_name, "source.txt", "translated.txt", "translated.srt"}
+            allowed = {result_name, "source.txt", "translated.txt", "translated.srt", "mixed.wav"}
         if filename not in allowed:
             raise HTTPException(404, "文件不存在")
         path = output / filename
@@ -672,10 +709,10 @@ def create_app(settings=None, start_worker=True):
                 if reason:
                     published["video_reason"] = reason if reason in {"no_target_match", "unbound_speaker", "missing_core_face_track"} else "mouth_edit_unavailable"
             return JSONResponse(public, headers={"Content-Disposition": 'attachment; filename="report.json"'})
-        media_type = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+        media_type = {".wav": "audio/wav", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
                       ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".m4v": "video/mp4"}.get(path.suffix, "text/plain; charset=utf-8")
         video = filename == result_name or filename == "comparison.mp4"
-        download_name = row["filename"] if filename == result_name and passthrough else filename
+        download_name = row["filename"] if filename == result_name and passthrough and filename != "mixed.wav" else filename
         return FileResponse(path, media_type=media_type, filename=download_name,
                             content_disposition_type="inline" if video else "attachment")
 

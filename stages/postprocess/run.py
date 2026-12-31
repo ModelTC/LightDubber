@@ -15,6 +15,7 @@ from stages.prepare.run import track_duration
 import numpy as np
 
 from stages.postprocess import COMPOSITION_POLICY
+from stages.postprocess.intervals import intervals
 
 
 def speech_windows(job, fps):
@@ -60,7 +61,7 @@ def index_jobs(plan, manifest):
         records = {row["frame"]: row for row in result["roi_records"]}
         # Standalone lip sync already binds each edit window to a visible face.
         # Retain the generated face in pauses, including at the window boundaries.
-        windows = ([(edit_first, edit_last)] if plan.get("output_mode") == "lipsync"
+        windows = ([(edit_first, edit_last)] if plan.get("output_mode") == "lipsync" and not plan.get("timed")
                    else speech_windows(job, plan["fps"]))
         for start, end in windows:
             for frame in range(start, end):
@@ -175,14 +176,14 @@ def model_timeline_frames(container, stream, fps, count):
     # changes which source frames the fps filter selects and ghosts face deltas.
     origin = Fraction(container.start_time or 0, av.time_base)
     normalize = graph.add("setpts", f"PTS-({origin.numerator}/{origin.denominator})/TB")
-    resample = graph.add("fps", f"fps={fps}:round=near")
+    resample = graph.add("fps", f"fps={fps}:start_time=0:round=near")
     sink = graph.add("buffersink")
     entry.link_to(normalize)
     normalize.link_to(resample)
     resample.link_to(sink)
     graph.configure()
     written = 0
-    first_timestamp = last_timestamp = None
+    last_timestamp = None
     last_source = None
 
     def available():
@@ -194,8 +195,6 @@ def model_timeline_frames(container, stream, fps, count):
     for frame in container.decode(stream):
         last_source = frame
         last_timestamp = frame.pts * frame.time_base if frame.pts is not None and frame.time_base else None
-        if first_timestamp is None:
-            first_timestamp = last_timestamp
         graph.push(frame)
         for converted in available():
             if written == count:
@@ -212,8 +211,8 @@ def model_timeline_frames(container, stream, fps, count):
         # Some FFmpeg versions drop the final sample when flushing the fps filter.
         # Recover it only if the actual last decoded frame maps to the missing slot.
         if (written == count - 1 and written > 0 and last_source is not None
-                and first_timestamp is not None and last_timestamp is not None
-                and ((last_timestamp - first_timestamp) * fps + Fraction(1, 2)) // 1 == written):
+                and last_timestamp is not None
+                and ((last_timestamp - origin) * fps + Fraction(1, 2)) // 1 == written):
             yield last_source, Fraction(written, 1) / fps, Fraction(1, 1) / fps
             return
         raise ValueError(f"Original video cannot fill model timeline: {written}/{count}")
@@ -366,6 +365,7 @@ def compose(plan, manifest, output, original_video=None, output_mode=None):
     result = {"video": str(output), "source_video": str(original), "working_video": plan["source_video"],
               "audio": plan["target_audio_path"], "output_mode": plan.get("output_mode"), "fps": float(fps), "frame_rate": str(fps),
               "frames": count, "duration": float(duration), "audio_only": audio_only,
+              "rendered": intervals(map(bool, indexed[:count]), plan["fps"]),
               "video_stream_copied": copied, "timeline_policy": "source" if audio_only else "model_25fps",
               "composition_policy": COMPOSITION_POLICY,
               "composition_signature": signature, "overlap_frames": overlap_frames}

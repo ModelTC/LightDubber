@@ -32,7 +32,7 @@ def bind_cues(rows, cues, duration):
     return bound
 
 
-def run_stage(*, plan, output_dir, source_language, target_language, audio, subtitles):
+def run_stage(*, plan, output_dir, source_language, target_language, audio, subtitles, audio_only=False):
     root = Path(output_dir)
     source = json.loads(Path(plan).read_text())
     duration = source["frames"] / source["fps"]
@@ -55,12 +55,13 @@ def run_stage(*, plan, output_dir, source_language, target_language, audio, subt
     rows = bind_cues(source["utterances"], cues, duration)
     speech = root / "speech"
     speech.mkdir(exist_ok=True)
+    (root / "audio").mkdir(exist_ok=True)
     mix, drive = speech / "soundtrack.wav", speech / "drive.wav"
     for path, hz, channels in [(mix, 48000, 2), (drive, 16000, 1)]:
         subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(audio),
                         "-af", filters, "-t", str(duration), "-ac", str(channels), "-ar", str(hz), str(path)], check=True)
     ids = [r["id"] for r in rows if r["status"] == "translated"]
-    if not ids:
+    if not ids and not audio_only:
         raise ValueError("No subtitles matched the original dialogue")
     write_json(root / "audio/audio_mix.json", dict(target_video=str(drive), mixed_audio_path=str(mix),
         speech_drive_path=str(drive), metadata=dict(target_speech_gain=1, skipped_replacements=[],

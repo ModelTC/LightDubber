@@ -80,6 +80,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN audio_upload_id TEXT")
             if "sync_lips" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN sync_lips INTEGER NOT NULL DEFAULT 1")
+            if "options" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
             if "dubbing_input" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN dubbing_input TEXT")
             if "delivery" not in columns:
@@ -173,7 +175,9 @@ class Store:
         succeeded = row["status"] == "succeeded"
         if succeeded:
             delivery = json.loads(row["delivery"])
-            keep = {delivery["result_video_file"]}
+            keep = {delivery.get("result_video_file") or delivery["result_audio_file"]}
+            if "result_audio_file" in delivery:
+                keep.add(delivery["result_audio_file"])
             if row["output_mode"] != "lipsync":
                 keep.update(("source.txt", "translated.txt"))
                 if (output / "translated.srt").is_file():

@@ -14,7 +14,8 @@ def report(run):
     state = read(run / "run.json")
     settings = state["request"]["config"]
     mix = read(run / "audio/audio_mix.json")["metadata"]
-    rendered_jobs = read(run / "render/render_manifest.json")["jobs"]
+    audio_only = settings.get("output_type") == "audio"
+    rendered_jobs = [] if audio_only else read(run / "render/render_manifest.json")["jobs"]
     lip_results = {}
     for job in rendered_jobs:
         for item in job.get("utterance_ids", [job["utterance_id"]]):
@@ -80,7 +81,7 @@ def report(run):
               "target_language": settings["target_language"],
               "profile": "modern",
               "duration_mode": settings.get("duration_mode", "fixed"),
-              "video": str(run / "final.mp4"), "utterances": rows,
+              "utterances": rows,
               "translated": sum(row["audio"] == "translated" for row in rows),
               "preserved_original": sum(row["audio"] != "translated" for row in rows),
               "preserved_target_language": sum(row["audio"] == "preserved_target_language" for row in rows),
@@ -125,6 +126,10 @@ def report(run):
         "delivered_dialogue": sum(row["audio"] in delivered for row in spoken),
         "unreplaced_ids": [row["id"] for row in spoken if row["audio"] not in delivered],
         "scope": "recognized_dialogue_only_not_a_guarantee_of_zero_asr_omissions"}
+    if audio_only:
+        result["audio"] = str(run / "mixed.wav")
+    else:
+        result["video"] = str(run / "final.mp4")
     if dialogue.get("audio_policy") == "complete_dialogue":
         result["delivery_policy"] = "complete_dialogue"
         result["limitations"].append("Estimated background in translated regions may change non-speech sounds or retain faint speech.")

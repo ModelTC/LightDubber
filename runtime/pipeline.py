@@ -3,9 +3,11 @@
 import math
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from stages.postprocess.subtitles import write_subtitles
+from stages.postprocess.intervals import lip_report
 from runtime.config import load_config, tbdub_endpoints
 from runtime.execution import FunctionCall, serializable
 from runtime.job import Job
@@ -34,6 +36,14 @@ def configure(args, resident):
             raise ValueError("Standalone lipsync requires lip synchronization")
         config["sync_lips"] = False
     config["output_mode"] = mode
+    if getattr(args, "output_type", "video") == "audio":
+        if mode != "dubbing" or config.get("sync_lips", True):
+            raise ValueError("Audio delivery requires dubbing without lip sync")
+        config["output_type"] = "audio"
+    if getattr(args, "input_subtitles", None):
+        config["input_subtitles"] = args.input_subtitles
+    if getattr(args, "reviewed", False):
+        config["reviewed"] = True
     if (mode == "lipsync") != bool(getattr(args, "target_audio", None)):
         raise ValueError("Supply --target-audio only for --output-mode lipsync")
     if getattr(args, "dubbing_input", None) and not config.get("dubbing_adapter"):
@@ -89,6 +99,8 @@ class Pipeline:
         self.inputs, self.paths = self.job.inputs, self.job.paths
         self.state = self.job.state
         self.soundtrack = getattr(args, "soundtrack", None)
+        self.audio_only = self.config.get("output_type") == "audio"
+        self.export_audio = self.audio_only or getattr(args, "export_audio", False)
         self.merge_policy = self.config.get("speaker_turn_merge_policy") if self.config.get("merge_speaker_turns") else None
         self.state["stage_order"] = [] if self.inputs.analysis_plan else [
             "prepare", "audio_nemotron3", "vision", "identity", "fusion"]
@@ -100,7 +112,13 @@ class Pipeline:
             self.state["stage_order"].append("audio_mix")
         if self.config.get("sync_lips", True):
             self.state["stage_order"] += ["target", "rois", "render"]
-        self.state["stage_order"].append("compose")
+        if self.audio_only:
+            skip = {"vision", "identity"}
+            if self.soundtrack:
+                skip.update({"source_separation", "source_timing"})
+            self.state["stage_order"] = [s for s in self.state["stage_order"] if s not in skip]
+        else:
+            self.state["stage_order"].append("compose")
         self.state["stage_order"].append("report")
         if self.config["output_mode"] == "lipsync":
             self.state["stage_order"] = ["prepare", "vision", "speaker_diarization", "speaker_vision",
@@ -119,21 +137,28 @@ class Pipeline:
     def preserve_same_language(self, audio_path):
         audio = read_json(audio_path)
         language = audio.get("language")
-        if self.config["source_language"] != "auto" or language != self.config["target_language"]:
+        if self.config.get("reviewed") or self.config["source_language"] != "auto" or language != self.config["target_language"]:
             return False
         if foreign_dialogue_languages(audio):
             return False
         final = self.paths.original_copy(getattr(self.args, "source_filename", None) or self.inputs.source.name)
         temporary = final.with_suffix(final.suffix + ".tmp")
         temporary.unlink(missing_ok=True)
-        if getattr(self.args, "keep_final_only", False):
+        if self.export_audio:
+            mix = self.paths.root / "mixed.wav"
+            subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(self.inputs.source),
+                            "-map", "0:a:0", "-vn", "-ar", "48000", "-ac", "2", str(mix)], check=True)
+        if self.audio_only:
+            final = mix
+        elif getattr(self.args, "keep_final_only", False):
             try:
                 os.link(self.inputs.source, temporary)
             except OSError:
                 shutil.copyfile(self.inputs.source, temporary)
         else:
             shutil.copyfile(self.inputs.source, temporary)
-        temporary.replace(final)
+        if not self.audio_only:
+            temporary.replace(final)
         transcript = "".join(f"{segment['text']}\n" for segment in audio["segments"])
         subtitle_track = write_subtitles(self.paths.root / "translated.srt", ((s.get("start"), s.get("end"), s["text"]) for s in audio["segments"]))
         for name in ("source.txt", "translated.txt"):
@@ -142,6 +167,7 @@ class Pipeline:
             "status": "complete", "subtitle_track": subtitle_track, "automatic": True, "source_language": language,
             "source_languages": [language], "target_language": language, "video_mode": "preserve_original", "delivery_policy": "original_unchanged",
             "translation_skipped": "auto_detected_same_as_target",
+            "lipsync_report": {"rendered": [], "audio_only": [], "reason": "same_language"},
             "other_detected_languages": sorted(other_source_languages(audio_path, audio, language)),
             "translated": 0, "preserved_original": 0, "lip_edited": 0, "partial_lip_edited": 0, "audio_only": 0,
         })
@@ -149,7 +175,8 @@ class Pipeline:
             self.state["completed"].append("report")
         self.state["stage_order"] = list(self.state["completed"])
         self.state.update(status="complete", stage="report", result_mode="passthrough_original",
-                          detected_source_language=language, detected_source_languages=[language], final_video=str(final))
+                          detected_source_language=language, detected_source_languages=[language])
+        self.state["final_audio" if self.audio_only else "final_video"] = str(final)
         self.state.pop("error", None)
         self.state.pop("stage_log", None)
         self.save_state()
@@ -169,26 +196,36 @@ class Pipeline:
                 raise ValueError("Cached analysis uses an older visual binding policy; rebuild the analysis plan")
             return None if self.preserve_same_language(plan["selected_audio_result"]) else plan
         self.stage("prepare", "video", "stages.prepare.run", p.media,
-                   video=self.inputs.source, work_dir=p.work, max_side=c["max_side"])
+                   video=self.inputs.source, work_dir=p.work, max_side=c["max_side"], audio_only=self.audio_only)
         self.stage("audio_nemotron3", "audio", "stages.recognition.run", p.recognition, gpu=True,
                    audio=p.source_audio, output=p.recognition, asr_model=c["asr_model"],
                    align_model=c["alignment_model"], diar_model=c["diar_model"], language=c["source_language"])
         if self.preserve_same_language(p.recognition):
             return None
-        self.stage("vision", "vision", "stages.speakers.run", p.vision, gpu=True,
-                   video=p.working_video, audio=p.source_audio, output=p.vision, work_dir=p.vision_work,
-                   s3fd_model=c["s3fd_model"], loconet_model=c["loconet_model"],
-                   detection_scale=c.get("detection_scale", 1.), confidence=c.get("detection_confidence", .5),
-                   grounding_model=c.get("grounding_model"))
-        frames = p.vision_work / "frames"
-        if getattr(self.args, "keep_final_only", False) and frames.is_dir():
-            shutil.rmtree(frames)
-        self.stage("identity", "identity", "stages.speakers.identity", p.identity,
-                   video=p.working_video, vision=p.vision, model_dir=c["identity_model"], output=p.identity)
+        if self.audio_only:
+            from stages.prepare.run import track_duration
+            media = read_json(p.media)["source"]
+            video = next(v for v in media["streams"] if v["codec_type"] == "video")
+            frames = max(1, round(25 * track_duration(media, video)))
+            write_json(p.vision, dict(video_path=str(self.inputs.source), fps=25, frames=frames,
+                                     width=video["width"], height=video["height"], tracks=[], models={},
+                                     shots=[dict(id=0, start_frame=0, end_frame=frames)]))
+            write_json(p.identity, dict(tracks=[], track_to_person={}, models={}))
+        else:
+            self.stage("vision", "vision", "stages.speakers.run", p.vision, gpu=True,
+                       video=p.working_video, audio=p.source_audio, output=p.vision, work_dir=p.vision_work,
+                       s3fd_model=c["s3fd_model"], loconet_model=c["loconet_model"],
+                       detection_scale=c.get("detection_scale", 1.), confidence=c.get("detection_confidence", .5),
+                       grounding_model=c.get("grounding_model"))
+            frames = p.vision_work / "frames"
+            if getattr(self.args, "keep_final_only", False) and frames.is_dir():
+                shutil.rmtree(frames)
+            self.stage("identity", "identity", "stages.speakers.identity", p.identity,
+                       video=p.working_video, vision=p.vision, model_dir=c["identity_model"], output=p.identity)
         self.stage("fusion", "video", "stages.speakers.bind", p.plan,
                    vision=p.vision, identity=p.identity, audio=[p.recognition], output=p.plan, mode="speaker_visual",
                    merge_speaker_turns=bool(self.merge_policy),
-                   preserve_target_language=c["target_language"] if c["source_language"] == "auto" else None,
+                   preserve_target_language=c["target_language"] if c["source_language"] == "auto" and not c.get("reviewed") else None,
                    speaker_turn_max_gap_seconds=self.merge_policy["max_gap_seconds"] if self.merge_policy else .8,
                    speaker_turn_max_seconds=self.merge_policy["max_duration_seconds"] if self.merge_policy else 15.)
         return read_json(p.plan)
@@ -203,7 +240,7 @@ class Pipeline:
             raise ValueError("Cached analysis source language differs from this request")
         spoken = [row for row in plan["utterances"] if row.get("human_speech", True)]
         target = self.config["target_language"]
-        if language == target and not any(
+        if not self.config.get("reviewed") and language == target and not any(
             row.get("requires_translation", True) and (row.get("source_language") or language) != target
             for row in spoken
         ):
@@ -241,7 +278,7 @@ class Pipeline:
         dialogue = self.inputs.dialogue or p.dialogue
         if self.soundtrack:
             self.stage("speech", "audio", "stages.speech.soundtrack", dialogue,
-                       audio=self.soundtrack, subtitles=self.args.subtitles,
+                       audio=self.soundtrack, subtitles=self.args.subtitles, audio_only=self.audio_only,
                        plan=source_plan, output_dir=p.root, source_language=language,
                        target_language=c["target_language"])
         elif not self.inputs.dialogue:
@@ -280,6 +317,8 @@ class Pipeline:
 
     def finish(self, source_plan, dialogue):
         c, p = self.config, self.paths
+        if self.audio_only:
+            return
         if not c.get("sync_lips", True):
             source = read_json(source_plan)
             timeline = {key: source[key] for key in ("source_video", "fps", "frames")}
@@ -326,7 +365,7 @@ class Pipeline:
         target = Path(self.args.target_audio).resolve()
         self.stage("prepare", "video", "stages.prepare.run", p.media,
                    video=self.inputs.source, work_dir=p.work, max_side=c["max_side"], video_only=True,
-                   target_audio=target, include_source_audio=True)
+                   target_audio=target, include_source_audio=True, timed=bool(c.get("input_subtitles")))
         vision_options = dict(video=p.working_video, work_dir=p.vision_work, s3fd_model=c["s3fd_model"],
                               detection_scale=c.get("detection_scale", 1.),
                               confidence=c.get("detection_confidence", .5))
@@ -341,7 +380,7 @@ class Pipeline:
                        source_audio=source_audio, target_audio=target, duration=vision["frames"] / vision["fps"],
                        diar_model=c["diar_model"], output=diarization)
             turns = read_json(diarization)
-            if turns["source"] and turns["target"]:
+            if turns["source"] and (turns["target"] or c.get("input_subtitles")):
                 scored_vision = p.root / "speaker_vision.json"
                 self.stage("speaker_vision", "vision", "stages.speakers.run", scored_vision, gpu=True,
                            audio=source_audio, loconet_model=c["loconet_model"], output=scored_vision, **vision_options)
@@ -361,7 +400,8 @@ class Pipeline:
             self.save_state()
         self.stage("target", "video", "stages.lipsync.standalone", p.render_plan,
                    vision=scored_vision, audio=target, output=p.render_plan,
-                   landmarker=c["landmarker_model"], identity=identity, diarization=diarization)
+                   landmarker=c["landmarker_model"], identity=identity, diarization=diarization,
+                   cues=c.get("input_subtitles"))
         self.render_faces()
 
     def dub(self):
@@ -371,8 +411,11 @@ class Pipeline:
         language = self.validate_analysis(plan)
         source_plan = self.inputs.analysis_plan or self.paths.plan
         duration = plan["frames"] / plan["fps"]
-        manifest, separated = self.separate(source_plan, duration)
-        if not self.inputs.dialogue:
+        if self.config.get("output_type") == "audio" and self.soundtrack:
+            manifest = separated = None
+        else:
+            manifest, separated = self.separate(source_plan, duration)
+        if separated and not self.inputs.dialogue:
             self.stage("source_timing", "audio", "stages.recognition.boundaries", self.paths.timed_plan, gpu=True,
                        plan=source_plan, speech_source=separated["source_speech_path"],
                        source_mix=separated["source_mix_path"], asr_model=self.config["asr_model"],
@@ -390,15 +433,27 @@ class Pipeline:
                 self.finish(self.paths.timed_plan, self.paths.dialogue)
             elif not self.dub():
                 return
-            self.compose()
+            if self.export_audio:
+                shutil.copyfile(read_json(self.paths.audio_mix)["mixed_audio_path"], self.paths.root / "mixed.wav")
+            if self.audio_only:
+                self.stage("report", "video", "stages.postprocess.report", self.paths.report, run_dir=self.paths.root)
+            else:
+                self.compose()
+                if self.config.get("sync_lips", True):
+                    report = read_json(self.paths.report)
+                    track = report.get("subtitle_track", {}).get("segments", [])
+                    report["lipsync_report"] = lip_report(read_json(self.paths.compose), read_json(self.paths.native_plan), track)
+                    write_json(self.paths.report, report)
         except BaseException as error:
             self.state.update(status="failed", error=str(error))
             self.save_state()
             raise
         self.state.pop("error", None)
-        self.state.update(status="complete", final_video=str(self.paths.final))
+        result = self.paths.root / "mixed.wav" if self.audio_only else self.paths.final
+        self.state["final_audio" if self.audio_only else "final_video"] = str(result)
+        self.state["status"] = "complete"
         self.save_state()
-        print(self.state["final_video"])
+        print(result)
 
 
 def run(args, execute=None):

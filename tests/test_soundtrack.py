@@ -75,3 +75,35 @@ class SoundtrackBindingTest(unittest.TestCase):
             plan.write_text(json.dumps(dict(frames=50, fps=25, utterances=[])))
             with self.assertRaisesRegex(ValueError, "duration mismatch"):
                 run_stage(**args)
+
+    def test_only_composited_frames_count_as_rendered(self):
+        from stages.postprocess.intervals import intervals, lip_report
+
+        edited = intervals([False, True, True, False, False, True, False], 10)
+        self.assertEqual(edited, [{"start": .1, "end": .3}, {"start": .5, "end": .6}])
+        plan = {"frames": 7, "fps": 10, "jobs": [
+            {"action": "audio_only", "reason": "unbound_speaker", "target_interval": {"start": .3, "end": .5}},
+            {"action": "render", "target_interval": {"start": .5, "end": .7}},
+        ]}
+        report = lip_report({"duration": .7, "rendered": edited}, plan, [{"start": .1, "end": .7}])
+        self.assertEqual(report["rendered"], edited)
+        self.assertEqual(report["audio_only"], [
+            {"start": .3, "end": .5, "reason": "unbound_speaker"},
+            {"start": .6, "end": .7, "reason": "unmatched_speaker_or_face"},
+        ])
+
+    def test_audio_delivery_keeps_unmatched_voice_and_subtitles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan, audio, subs = root / "plan.json", root / "mix.wav", root / "subs.jsonl"
+            plan.write_text(json.dumps(dict(frames=25, fps=25, utterances=[])))
+            with wave.open(str(audio), "wb") as wav:
+                wav.setparams((2, 2, 48000, 0, "NONE", ""))
+                wav.writeframes(b"\x00\x04\x00\x08" * 48000)
+            cue = dict(start=.2, end=.9, text="Off screen")
+            subs.write_text(json.dumps(cue))
+            run_stage(plan=plan, output_dir=root, source_language="zh", target_language="en",
+                      audio=audio, subtitles=subs, audio_only=True)
+            with wave.open(str(root / "speech/soundtrack.wav")) as mixed:
+                self.assertEqual(mixed.readframes(48000), b"\x00\x04\x00\x08" * 48000)
+            self.assertEqual(json.loads((root / "speech/dialogue.json").read_text())["subtitle_cues"], [cue])
