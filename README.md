@@ -63,9 +63,9 @@ https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
 </td>
 </tr>
 <tr>
-<th width="33%">Chinese</th>
-<th width="34%">Japanese</th>
-<th width="33%">Spanish</th>
+<th width="33.33%">Chinese</th>
+<th width="33.33%">Japanese</th>
+<th width="33.33%">Spanish</th>
 </tr>
 <tr>
 <td valign="bottom" align="center">
@@ -99,9 +99,9 @@ https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
 </td>
 </tr>
 <tr>
-<th width="31%">Local</th>
-<th width="35%">Hybrid · Seed Audio</th>
-<th width="34%">Cloud · Seed Audio</th>
+<th width="33.33%">Local</th>
+<th width="33.33%">Hybrid · Seed Audio</th>
+<th width="33.33%">Cloud · Seed Audio</th>
 </tr>
 <tr>
 <td valign="bottom" align="center">
@@ -165,9 +165,9 @@ https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
 </td>
 </tr>
 <tr>
-<th width="31%">Automatic</th>
-<th width="33%">After review</th>
-<th width="36%">Lip sync only</th>
+<th width="33.33%">Automatic</th>
+<th width="33.33%">After review</th>
+<th width="33.33%">Lip sync only</th>
 </tr>
 <tr>
 <td valign="bottom" align="center">
@@ -203,22 +203,22 @@ https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 <td></td>
 </tr>
 <tr>
-<th width="33%">Chinese</th>
-<th width="34%">Japanese</th>
-<th width="33%">Spanish</th>
+<th width="33.33%">Chinese</th>
+<th width="33.33%">Japanese</th>
+<th width="33.33%">Spanish</th>
 </tr>
 <tr>
-<td valign="bottom" align="center">
+<td valign="top" align="center">
 
 https://github.com/user-attachments/assets/8d6241f1-33c8-4452-b8ce-2f2142ab46ae
 
 </td>
-<td valign="bottom" align="center">
+<td valign="top" align="center">
 
 https://github.com/user-attachments/assets/52889e26-05a8-4a0f-8e13-2c10779f57d0
 
 </td>
-<td valign="bottom" align="center">
+<td valign="top" align="center">
 
 https://github.com/user-attachments/assets/221ba0c5-c9b5-4041-a3c0-5cc47a636536
 
