@@ -26,7 +26,7 @@
   <a href="#performance"><img src="https://img.shields.io/badge/Low_VRAM-19.4_GiB-234c41?style=flat-square" alt="19.4 GiB peak on one H200 in low VRAM mode" /></a>
 </p>
 
-https://github.com/user-attachments/assets/14fe25cf-a1fe-48db-bacb-2b16271ea945
+https://github.com/user-attachments/assets/01da9628-75fd-44bd-aa71-66ebcff244f5
 
 LightDubber isolates the dialogue, matches each speaker’s new lines to the original timing and mixes the voices back in with the music and ambient sound. You can run the whole process locally without an API key or fees.
 

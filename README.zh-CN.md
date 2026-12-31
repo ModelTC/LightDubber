@@ -26,7 +26,7 @@
   <a href="#performance"><img src="https://img.shields.io/badge/Low_VRAM-19.4_GiB-234c41?style=flat-square" alt="低显存模式下 H200 实测峰值 19.4 GiB" /></a>
 </p>
 
-https://github.com/user-attachments/assets/78054a12-aa22-470b-9914-32e3ccda786a
+https://github.com/user-attachments/assets/76cc57ca-5cae-4f66-bc2c-26969af1491c
 
 LightDubber 将对白与背景音分离，按原片节奏为每个角色配音，再混回配乐和环境声。全程在本地运行时，无需 API Key，也不产生 API 费用。
 
