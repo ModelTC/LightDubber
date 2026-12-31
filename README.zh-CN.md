@@ -1,34 +1,52 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lightdubber-logo-v3-dark.png" />
-    <img src="docs/assets/lightdubber-logo-v3.png" width="360" alt="LightDubber" />
+    <img src="docs/assets/lightdubber-logo-v3.png" width="640" alt="LightDubber" />
   </picture>
 </p>
 
+<h3 align="center">短剧出海，支持 10 种语言配音</h3>
+
 <p align="center">
-  <strong>简体中文</strong> · <a href="README.md">English</a> · <a href="#quick-start">本地部署</a> · <a href="docs/dubbing-api.zh-CN.md">API</a> · <a href="https://x2v.light-ai.top/">网页版</a>
+  跨镜头识别说话人，按角色音色配音，同步口型，保留原片配乐和环境声。<br />
+  全程本地运行无需 API 密钥。也可以只把翻配或口型交给 API，或直接在网页上译制整片。
 </p>
 
-# 短剧出海 · 多角色配音
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
 
-LightDubber 支持 10 种配音语言。它能跨镜头识别说话人，翻译对白，按角色音色配音，同步出镜人物的口型，并保留原片的配乐和环境声。
+<p align="center">
+  <a href="#quick-start"><img src="https://img.shields.io/badge/Python-3.11-234c41?style=flat-square" alt="Python 3.11" /></a>
+  <a href="#pipeline"><img src="https://img.shields.io/badge/Dubbing_languages-10-477866?style=flat-square" alt="10 种配音目标语" /></a>
+  <a href="https://github.com/ModelTC/LightX2V"><img src="https://img.shields.io/badge/Lip--sync-LightX2V-234c41?style=flat-square" alt="LightX2V 口型编辑" /></a>
+</p>
 
-默认[全程在本地运行](#quick-start)，无需 API 密钥。也可以[只调用翻配或口型 API](docs/dubbing-api.zh-CN.md#hybrid)，或[在云端完成整条视频](#usage)。
+<p align="center">
+  <a href="#demo">效果展示</a> ·
+  <a href="#usage">三种用法</a> ·
+  <a href="#quick-start">快速开始</a> ·
+  <a href="#pipeline">模型与语言</a> ·
+  <a href="docs/dubbing-api.zh-CN.md">API</a> ·
+  <a href="https://x2v.light-ai.top/">网页版</a>
+</p>
+
+---
 
 <a id="demo"></a>
 
 ## 《草莓蛋糕》里的「你很闲？」
 
+https://github.com/user-attachments/assets/f5bc3344-d5bc-4c07-b66a-ca0cc51aed6f
+
 <p align="center">
-  <a href="docs/demos/cake.compare.mp4"><img src="docs/demos/cake.compare.jpg" width="700" alt="播放 20 秒对照，中文原声、本地初稿、本地校对版、Seed Audio 自动英配" /></a>
-  <br />
-  <a href="docs/demos/cake.compare.mp4"><strong>▶ 20 秒对照</strong></a> · <a href="examples/dialogue.mp4">原片</a> · <a href="docs/demos/studio.mp4">校对录屏</a> · <a href="docs/demos/README.zh-CN.md">全部样片</a>
+  <a href="docs/demos/cake.compare.mp4">20 秒对照（MP4）</a> · <a href="examples/dialogue.mp4">原片</a> · <a href="docs/demos/studio.mp4">校对录屏</a> · <a href="docs/demos/README.zh-CN.md">全部样片</a>
 </p>
 
 「哦，原来是给……」说到一半就被打断了。我们在本地初稿里改了两处，留住那半句没说完的话，把直译的 “You’re so free” 换成反问。最后五秒是 Seed Audio 直接配出的版本。
 
 <details>
-<summary>对照台词，下载各版完整视频</summary>
+<summary>对照台词，播放四版完整片段</summary>
 
 | 时间 | 版本 | 台词 |
 | --- | --- | --- |
@@ -37,9 +55,79 @@ LightDubber 支持 10 种配音语言。它能跨镜头识别说话人，翻译�
 | 00:10 | [本地校对版](docs/demos/cake.edit.en.mp4) | Oh, so it was for… / Got nothing better to do? |
 | 00:15 | [Seed Audio 自动英配](docs/demos/cake.seed-api.en.mp4) | Oh, so it was for… / Do you have nothing better to do? |
 
+<table>
+<tr>
+<th width="50%">中文原声</th>
+<th width="50%">本地初稿</th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/021f06e2-1962-45e0-b701-f1b7932f0afb
+
+</td>
+</tr>
+<tr>
+<th width="50%">本地校对版</th>
+<th width="50%">Seed Audio 自动英配</th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/fc11ee50-3f10-49b9-95b6-aaa164e6fb21
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
+
+</td>
+</tr>
+</table>
+
 </details>
 
-[双人访谈 · 中译英](docs/demos/interview.en.mp4) · [干洗店 · 英译西](docs/demos/counter.es.mp4) · [已有英文配音，只做口型](docs/demos/interview.lipsync.en.mp4)
+### 更多演示
+
+<table>
+<tr>
+<th width="50%"><a href="docs/demos/interview.en.mp4">双人访谈 · 中译英</a></th>
+<th width="50%"><a href="docs/demos/interview.lipsync.en.mp4">双人访谈 · 已有配音，只做口型</a></th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
+
+</td>
+</tr>
+<tr>
+<th width="50%"><a href="docs/demos/counter.es.mp4">干洗店 · 英译西</a></th>
+<th width="50%"><a href="docs/demos/studio.mp4">草莓蛋糕 · 校对录屏</a></th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
+
+</td>
+</tr>
+</table>
 
 <a id="usage"></a>
 
@@ -80,12 +168,52 @@ docker compose up --build
 
 在仓库根目录执行 `./lightdubber translate examples/dialogue.mp4 --to en`，按需追加参数。涉及本地步骤时，先按[原生安装说明](docs/installation.zh-CN.md#native)启动服务。
 
-| 播放成片 | 追加参数 | 提交到平台的素材 |
+| 方案（MP4） | 追加参数 | 提交到平台的素材 |
 | --- | --- | --- |
 | [全本地](docs/demos/cake.local.en.mp4) | 默认，无需参数 | 无 |
 | [Seed Audio＋本地口型](docs/demos/cake.seed-local.en.mp4) | `--dub seed --lipsync local` | 原片 |
 | [本地翻配＋云端口型](docs/demos/cake.local-api.en.mp4) | `--dub local --lipsync api` | 原片、混音和逐句台词 |
 | [全云端](docs/demos/cake.seed-api.en.mp4) | `--dub seed --lipsync api` | 原片，一次提交 |
+
+<details>
+<summary>播放四种方案的完整成片</summary>
+
+<table>
+<tr>
+<th width="50%">全本地</th>
+<th width="50%">Seed Audio＋本地口型</th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/beb65637-3ba4-4eb7-9850-516bd8a9ea89
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/fbf9323f-c663-4f38-a6d1-9ed7baa5ba35
+
+</td>
+</tr>
+<tr>
+<th width="50%">本地翻配＋云端口型</th>
+<th width="50%">全云端</th>
+</tr>
+<tr>
+<td valign="top">
+
+https://github.com/user-attachments/assets/ccce295b-de07-4bab-b673-823b6f928edf
+
+</td>
+<td valign="top">
+
+https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
+
+</td>
+</tr>
+</table>
+
+</details>
 
 尝试多种组合时，用 `--output` 分别指定文件名。云端步骤使用平台积分。配置 `LIGHTX2V_API_KEY` 后，先加 `--quote` 询价，确认后换成 `--yes` 提交。全云端只需 Python 3 和 ffprobe。[完整命令、上传内容和断线续传](docs/dubbing-api.zh-CN.md)
 
