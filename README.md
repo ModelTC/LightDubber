@@ -7,6 +7,7 @@
 
 <h3 align="center">One command for multilingual video dubbing</h3>
 <p align="center">
+  Dub a short drama for a new market, translate a video for your channel or localize a product demo in the presenter’s own voice.<br>
   LightDubber tracks each speaker across shots, clones their voice and syncs their lips to the translated dialogue.<br>
   Run everything locally on a single GPU, or use cloud APIs for the steps you choose.
 </p>
