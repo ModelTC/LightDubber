@@ -60,10 +60,53 @@ __pycache__/
 *.webp
 *.log
 
-# Public README artwork only; private media stays ignored.
+# Named examples only. Other recordings, inputs and outputs stay private.
 !/docs/assets/lightdubber-pipeline-v2.png
 !/docs/assets/lightdubber-logo-v3-dark.png
 !/docs/assets/lightdubber-logo-v3.png
+!/examples/dialogue.mp4
+!/docs/demos/cake.compare.mp4
+!/docs/demos/cake.compare.jpg
+!/docs/demos/cake.edit.en.mp4
+!/docs/demos/cake.en.jpg
+!/docs/demos/cake.en.mp4
+!/docs/demos/cake.lipsync.en.mp4
+!/docs/demos/cake.local.en.mp4
+!/docs/demos/cake.local-api.en.mp4
+!/docs/demos/cake.mix.en.mp4
+!/docs/demos/cake.seed-api.en.mp4
+!/docs/demos/cake.seed-local.en.mp4
+!/docs/demos/cake.seed-script.en.mp4
+!/docs/demos/counter.en.mp4
+!/docs/demos/counter.es.jpg
+!/docs/demos/counter.es.mp4
+!/docs/demos/counter.mix.es.mp4
+!/docs/demos/email.en.mp4
+!/docs/demos/email.fr.jpg
+!/docs/demos/email.fr.mp4
+!/docs/demos/interview-studio.mp4
+!/docs/demos/interview.edit.en.mp4
+!/docs/demos/interview.en.jpg
+!/docs/demos/interview.en.mp4
+!/docs/demos/interview.lipsync.en.mp4
+!/docs/demos/interview.zh.mp4
+!/docs/demos/lesson.es.jpg
+!/docs/demos/lesson.es.mp4
+!/docs/demos/lesson.zh.mp4
+!/docs/demos/podcast.en.mp4
+!/docs/demos/podcast.ja.mp4
+!/docs/demos/podcast.zh.jpg
+!/docs/demos/podcast.zh.mp4
+!/docs/demos/radio.en.jpg
+!/docs/demos/radio.en.mp4
+!/docs/demos/radio.ko.mp4
+!/docs/demos/review.en.jpg
+!/docs/demos/review.en.mp4
+!/docs/demos/review.zh.mp4
+!/docs/demos/stage.en.jpg
+!/docs/demos/stage.en.mp4
+!/docs/demos/stage.zh.mp4
+!/docs/demos/studio.mp4
 
 # Credentials belong in local auth tools, never in this repository.
 .env

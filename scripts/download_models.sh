@@ -6,6 +6,10 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$ROOT"
 MODEL_DIR=${MODEL_DIR:-$ROOT/models}
 PYTHON_BIN=${DUB_PYTHON:-$ROOT/.venv/bin/python}
+if ! command -v "$PYTHON_BIN" >/dev/null; then
+  echo "Install dependencies first with ./lightdubber setup --packages-only" >&2
+  exit 1
+fi
 PYTHON_BIN=$(command -v "$PYTHON_BIN")
 export PATH="$(dirname -- "$PYTHON_BIN"):$(dirname -- "$(readlink -f -- "$PYTHON_BIN")"):$PATH"
 MODE=${1:-all}
@@ -13,7 +17,7 @@ MODE=${1:-all}
 download_file() {
   local url=$1 destination=$2
   if [[ ! -f "$destination" ]]; then
-    curl -fL "$url" -o "$destination.part"
+    curl -fL --retry 3 "$url" -o "$destination.part"
     mv "$destination.part" "$destination"
   fi
 }
@@ -98,10 +102,14 @@ case "$MODE" in
   sam-audio) sam_audio ;;
   qwen35-translation) qwen35_translation ;;
   worker)
-    hf download lightx2v/LightDubber --local-dir "${DUB_FP8_DIR:-$MODEL_DIR/fp8-hub}"
+    hf download lightx2v/LightDubber --local-dir "${DUB_FP8_DIR:-$MODEL_DIR/fp8-hub}" || {
+      echo "The optional FP8 worker needs access to its checkpoint bundle. Use ./lightdubber setup for public weights." >&2
+      exit 1
+    }
     vision
     ;;
   vision) loconet; vision ;;
+  api) core; recognition; sam_audio ;;
   all) core; speech; sam_audio; qwen35_translation ;;
-  *) echo "用法：bash scripts/download_models.sh [worker|vision|core|speech|recognition|loconet|sam-audio|qwen35-translation|all]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/download_models.sh [worker|vision|core|speech|recognition|loconet|sam-audio|qwen35-translation|api|all]" >&2; exit 2 ;;
 esac

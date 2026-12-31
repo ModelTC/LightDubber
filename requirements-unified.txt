@@ -3,7 +3,7 @@
 torch==2.8.0+cu128
 torchaudio==2.8.0+cu128
 torchvision==0.23.0+cu128
-transformers @ https://github.com/huggingface/transformers/archive/f2754311602414ed561cdf8ed9d852390f514404.tar.gz
+transformers @ https://github.com/huggingface/transformers/archive/f2754311602414ed561cdf8ed9d852390f514404.tar.gz#sha256=038c5dc47d042f753099b8580420f30da3822c64c72620258708511c6e65f152
 diffusers==0.36.0
 torchcodec==0.7.0
 xformers==0.0.32.post2

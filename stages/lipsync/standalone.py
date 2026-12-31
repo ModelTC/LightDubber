@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import webrtcvad
 
+from stages.postprocess.intervals import intervals as time_spans
 from runtime.models import is_enabled
 from runtime.utils import read_json, write_json
 from stages.lipsync.crop import bound_face_box, detect_landmarks
@@ -135,7 +136,7 @@ def first_visible_person(vision, identity):
     return None
 
 
-def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarization=None):
+def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarization=None, cues=None):
     vision, output = read_json(vision), Path(output)
     frames, fps = vision["frames"], vision["fps"]
     duration = frames / fps
@@ -153,20 +154,24 @@ def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarizat
     binding = None
     turns = read_json(diarization) if diarization is not None else {"source": [], "target": []}
     identity = read_json(identity) if identity is not None else None
-    if identity is not None and turns["source"]:
+    if cues:
+        turns["target"] = [dict(start=c["start"], end=c["end"], speaker_id=str(i)) for i, c in enumerate(cues)]
+    match_speakers = identity is not None and bool(turns["source"])
+    if cues or (match_speakers and turns["target"]):
+        speech = np.zeros(frames, dtype=bool)
+        for turn in turns["target"]:
+            speech[turn_frames(turn, frames, fps)] = True
+    else:
+        speech = active_frames(mono)
+    if match_speakers:
         if turns["target"]:
-            target_labels, target_to_person, binding = bind_replacement(vision, identity, turns)
-            windows = speaker_windows(vision, identity, target_labels, target_to_person)
-            speech = np.zeros(frames, dtype=bool)
-            for turn in turns["target"]:
-                speech[turn_frames(turn, frames, fps)] = True
+            labels, people, binding = bind_replacement(vision, identity, turns, timed=bool(cues))
+            windows = speaker_windows(vision, identity, labels, people)
         else:
             windows = ()
             binding = {"unmatched_target_speakers": []}
-            speech = active_frames(mono)
         binding["mode"] = "timeline_speaker_binding"
     else:
-        speech = active_frames(mono)
         if identity is None:
             windows = ((None, *window, None) for window in visible_windows(vision, speech, landmarker))
         elif (person := first_visible_person(vision, identity)) is not None:
@@ -196,7 +201,8 @@ def run_stage(*, vision, audio, output, landmarker=None, identity=None, diarizat
         job["drive_audio_path"] = str(path)
         jobs.append(job)
     plan = {"output_mode": "lipsync", "source_video": vision["video_path"], "target_audio_path": str(soundtrack),
-            "fps": fps, "frames": frames, "jobs": jobs}
+            "fps": fps, "frames": frames, "jobs": jobs, "timed": bool(cues) or match_speakers,
+            "speech_intervals": time_spans(speech, fps)}
     if binding is not None:
         binding["skipped_speech_frames"] = int(np.sum(np.asarray(speech) & ~covered))
         plan["speaker_binding"] = binding

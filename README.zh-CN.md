@@ -1,197 +1,124 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lightdubber-logo-v3-dark.png" />
-    <img src="docs/assets/lightdubber-logo-v3.png" width="640" alt="LightDubber" />
+    <img src="docs/assets/lightdubber-logo-v3.png" width="360" alt="LightDubber" />
   </picture>
 </p>
 
-<h3 align="center">面向多人、多镜头视频的端到端译制。</h3>
-
 <p align="center">
-  多人对白翻译、角色声音克隆与口型同步，衔接镜头切换。<br />
-  按原片时间线安排译音，混合原片背景声，让声音与画面协同呈现。
+  <strong>简体中文</strong> · <a href="README.md">English</a> · <a href="#quick-start">本地部署</a> · <a href="docs/dubbing-api.zh-CN.md">API</a> · <a href="https://x2v.light-ai.top/">网页版</a>
 </p>
 
-<p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>
-</p>
+# 短剧出海 · 多角色配音
 
-<p align="center">
-  <a href="#quick-start"><img src="https://img.shields.io/badge/Python-3.11-234c41?style=flat-square" alt="Python 3.11" /></a>
-  <a href="#features"><img src="https://img.shields.io/badge/Dubbing_languages-10-477866?style=flat-square" alt="10 种配音目标语" /></a>
-  <a href="https://github.com/ModelTC/LightX2V"><img src="https://img.shields.io/badge/Lip--sync-LightX2V-234c41?style=flat-square" alt="LightX2V 口型编辑" /></a>
-</p>
+LightDubber 支持 10 种配音语言。它能跨镜头识别说话人，翻译对白，按角色音色配音，同步出镜人物的口型，并保留原片的配乐和环境声。
 
-<p align="center">
-  <a href="#features">功能特性</a> ·
-  <a href="#demo">效果展示</a> ·
-  <a href="#pipeline">处理流程</a> ·
-  <a href="#quick-start">快速开始</a> ·
-  <a href="docs/installation.zh-CN.md">安装与 API 配置</a>
-</p>
-
----
-
-**LightDubber** 是面向**多人对话、角色反复出镜与镜头切换**的开源视频译制框架。它将“谁说了什么”与“画面中是谁”关联起来，完成上下文翻译、角色配音和对应人物的口型同步，并将译音适配到原片时间线。
-
-从访谈、对话场景到单人口播，LightDubber 将译文、声音、口型和时长纳入同一条自动化流程。可使用本地模型，也可独立接入翻译与 TTS API；各阶段通过统一接口替换模型，方便扩展。
-
-<a id="features"></a>
-## 功能特性
-
-| 核心能力 | 解决什么问题 |
-| :-- | :-- |
-| **多人对白处理** | 结合声音、人脸身份与画面中的说话动作，将对白关联到对应角色。 |
-| **跨镜头角色关联** | 匹配在不同镜头中出现的同一角色，按镜头边界规划口型编辑。 |
-| **上下文翻译** | 结合前后对白和同一角色之前的发言翻译每句台词。 |
-| **角色配音与口型同步** | 使用本地 Qwen3-TTS 或 LightX2V API 提供的 Fish Audio S2 Pro 克隆角色音色，再用译音驱动对应人物的口型。 |
-| **限时配音** | 生成简洁译文，实测语音时长并利用对白间的静默，贴合原片时间线。 |
-| **原片背景氛围** | 分离对白与背景声，将新配音与原片音乐、环境声重新混合。 |
-| **本地模型与 API** | 翻译、TTS 可分别选择本地模型或 API，各阶段模型可独立替换，无需重写流程。 |
-| **一键网页、画布与 CLI** | 网页上传视频并排队译制，Studio 画布逐节点校对，也可在命令行运行管线。 |
-
-### 语言支持
-
-API 支持 11 种源语言的语音识别和时间对齐。本地 Qwen3-TTS 可以用 10 种目标语言克隆音色并配音。
-
-| 用途 | 支持语言 |
-| --- | --- |
-| 配音目标（10 种），`target_language` | 中文（`zh`）、英语（`en`）、日语（`ja`）、韩语（`ko`）、德语（`de`）、法语（`fr`）、俄语（`ru`）、葡萄牙语（`pt`）、西班牙语（`es`）、意大利语（`it`）。[Qwen3-TTS 模型卡](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) |
-| 视频原声（11 种），`source_language` | 上述 10 种及粤语（`yue`）均可识别并对齐到词级时间戳。默认值 `auto` 自动识别输入语言。[Qwen3-ForcedAligner 模型卡](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) |
-
-客户端可从 `GET /api/bootstrap` 的 `source_languages` 和 `target_languages.dubbing` 获取源语言和配音目标语言选项。
+默认[全程在本地运行](#quick-start)，无需 API 密钥。也可以[只调用翻配或口型 API](docs/dubbing-api.zh-CN.md#hybrid)，或[在云端完成整条视频](#usage)。
 
 <a id="demo"></a>
-## 效果展示
 
-**中文 → 英语**
-
-<table>
-<thead>
-<tr>
-<th align="center" width="50%">原视频 · 中文</th>
-<th align="center" width="50%">LightDubber · 英语</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td width="50%" align="center" valign="top">
-
-https://github.com/user-attachments/assets/83d17d3e-f1da-455e-b217-6ded433ff221
-
-</td>
-<td width="50%" align="center" valign="top">
-
-https://github.com/user-attachments/assets/ffc9e8b9-be30-41cf-aec9-19c4e5c4f54e
-
-</td>
-</tr>
-</tbody>
-</table>
-
-<a id="pipeline"></a>
-## 处理流程
+## 《草莓蛋糕》里的「你很闲？」
 
 <p align="center">
-  <img src="docs/assets/lightdubber-pipeline-v2.png" width="1100" alt="LightDubber 流程：识别语音与说话人、分离对白与背景、通过本地模型或 API 翻译与合成语音、使用 LightX2V 编辑口型、混音合成输出。" />
+  <a href="docs/demos/cake.compare.mp4"><img src="docs/demos/cake.compare.jpg" width="700" alt="播放 20 秒对照，中文原声、本地初稿、本地校对版、Seed Audio 自动英配" /></a>
+  <br />
+  <a href="docs/demos/cake.compare.mp4"><strong>▶ 20 秒对照</strong></a> · <a href="examples/dialogue.mp4">原片</a> · <a href="docs/demos/studio.mp4">校对录屏</a> · <a href="docs/demos/README.zh-CN.md">全部样片</a>
 </p>
 
-**让译文、角色声音、人物口型与视频时长，在同一条流程中协同。**
-
-1. **跨镜头理解对话。** 检测镜头边界、提取对白与时间信息，将台词关联到反复出镜的角色。
-2. **按角色翻译与配音。** 结合对话上下文翻译每句台词，通过本地声音克隆或选定的 TTS API 生成目标语言语音。
-3. **同步对应人物的口型。** 用译音驱动匹配人物的嘴部动作，将编辑区域融合回原镜头。
-4. **将译音放回原时间线。** 在对白窗口内安排实测时长合适的译音，并混合原片背景声。
+「哦，原来是给……」说到一半就被打断了。我们在本地初稿里改了两处，留住那半句没说完的话，把直译的 “You’re so free” 换成反问。最后五秒是 Seed Audio 直接配出的版本。
 
 <details>
-<summary>配音时长与音色选择</summary>
+<summary>对照台词，下载各版完整视频</summary>
 
-本地模型和 API 共用时长规则。每句最多尝试三个译文版本，每版最多合成三个样本并实测时长，达标即停止。尝试结束后仍偏长就加速到窗口内，偏短就将剩余对白区间留空。
-
-LightX2V API 会为同一角色的台词复用克隆音色。OpenAI 兼容 TTS 使用配置的预设音色。没有可靠可见人脸的对白只做配音。
+| 时间 | 版本 | 台词 |
+| --- | --- | --- |
+| 00:00 | [中文原声](examples/dialogue.mp4) | 哦，原来是给…… / 你很闲？ |
+| 00:05 | [本地初稿](docs/demos/cake.en.mp4) | Oh, so it’s for you. / You’re so free. |
+| 00:10 | [本地校对版](docs/demos/cake.edit.en.mp4) | Oh, so it was for… / Got nothing better to do? |
+| 00:15 | [Seed Audio 自动英配](docs/demos/cake.seed-api.en.mp4) | Oh, so it was for… / Do you have nothing better to do? |
 
 </details>
+
+[双人访谈 · 中译英](docs/demos/interview.en.mp4) · [干洗店 · 英译西](docs/demos/counter.es.mp4) · [已有英文配音，只做口型](docs/demos/interview.lipsync.en.mp4)
+
+<a id="usage"></a>
+
+## 三种用法
+
+| 方式 | 怎么用 | 需要什么 |
+| --- | --- | --- |
+| [全本地](#quick-start) | 原片留在本机，翻译、配音、口型都在自己的 GPU 上跑 | NVIDIA GPU，无需平台积分 |
+| [本地 + API](docs/dubbing-api.zh-CN.md#hybrid) | 用 Seed Audio 翻配、本地对口型，或本地翻配、用云端 TBDub 对口型 | 本地 GPU 和 API 密钥，仅云端步骤消耗积分 |
+| 全云端 | 在 [LightX2V Studio](https://x2v.light-ai.top/) 上传视频，或用 [API](docs/dubbing-api.zh-CN.md#cloud) 一次提交整条视频 | 无需本地 GPU，按平台规则计费 |
 
 <a id="quick-start"></a>
-## 快速开始
 
-克隆仓库，在安装指南中按所选后端准备环境和权重。[首次安装](docs/installation.zh-CN.md#setup)
+## 在本地翻译这段短剧
+
+准备 Linux x86-64、NVIDIA GPU、Docker Compose v2 和 NVIDIA Container Toolkit。首次下载模型约 61.65 GB，建议预留 150 GB 磁盘。
+
+在单张 H200 上翻译这段 25 秒的短剧，常规模式峰值 79.4 GiB，[低显存模式](docs/installation.zh-CN.md#low-vram)峰值 **19.4 GiB**。如果你用的是 24 GB 显卡，建议先看低显存启动命令。RTX 4090 还没实测。[耗时与画面对比](docs/verification.zh-CN.md#low-vram)
 
 ```bash
-git clone https://github.com/ModelTC/LightDubber.git
+git clone --depth 1 https://github.com/ModelTC/LightDubber.git
 cd LightDubber
+docker compose up --build
 ```
 
-| 要启动的服务 | 启动命令 | 浏览器地址 |
+另开终端，在仓库目录运行 `docker compose ps`。状态变为 `healthy` 后打开[本地工作台](http://127.0.0.1:18320/)，上传 `examples/dialogue.mp4`，选择英语，点击「开始翻译」。完成后可下载视频和台词。
+
+[原生安装与命令行](docs/installation.zh-CN.md#native) · [改译文、核对说话人](docs/installation.zh-CN.md#studio) · [下载与排错](docs/installation.zh-CN.md#logs)
+
+## 校对台词与统一人名
+
+- 在[本地编辑器](docs/installation.zh-CN.md#studio)核对说话人、改译文、试听后再导出。上面这段短剧改了两句，八句都重新配了音。[查看各步骤耗时](docs/verification.zh-CN.md#改一句需要重跑哪些步骤)
+- 用 Seed Audio 配整季短剧时，每集可以共用一份[人名词表](docs/dubbing-api.zh-CN.md#review)。听完整英配的第 17 秒，「之夏」默认读作 [Zhixia](docs/demos/cake.seed-api.en.mp4)，加了词表后读作 [Summer](docs/demos/cake.seed-local.en.mp4)。
+
+<a id="features"></a>
+
+## 在命令行选择翻配和口型模型
+
+在仓库根目录执行 `./lightdubber translate examples/dialogue.mp4 --to en`，按需追加参数。涉及本地步骤时，先按[原生安装说明](docs/installation.zh-CN.md#native)启动服务。
+
+| 播放成片 | 追加参数 | 提交到平台的素材 |
 | --- | --- | --- |
-| 一键译制，本地 LightLLM 翻译、Qwen3-TTS 配音 | `bash scripts/serve.sh local` | `http://127.0.0.1:18320/` |
-| 一键译制，TokenHub 翻译、LightX2V API 克隆音色并配音 | `bash scripts/serve.sh api` | `http://127.0.0.1:18320/` |
-| LightDubber Studio 节点画布，可校对时间戳、台词、配音与人脸绑定 | `bash scripts/serve.sh studio` | `http://127.0.0.1:18321/studio` |
+| [全本地](docs/demos/cake.local.en.mp4) | 默认，无需参数 | 无 |
+| [Seed Audio＋本地口型](docs/demos/cake.seed-local.en.mp4) | `--dub seed --lipsync local` | 原片 |
+| [本地翻配＋云端口型](docs/demos/cake.local-api.en.mp4) | `--dub local --lipsync api` | 原片、混音和逐句台词 |
+| [全云端](docs/demos/cake.seed-api.en.mp4) | `--dub seed --lipsync api` | 原片，一次提交 |
 
-启动器按所选模式拉起本地模型服务。使用 API 时需先设置 TokenHub 模型 ID，再按终端提示输入服务端密钥。[API 配置](docs/installation.zh-CN.md#api)
+尝试多种组合时，用 `--output` 分别指定文件名。云端步骤使用平台积分。配置 `LIGHTX2V_API_KEY` 后，先加 `--quote` 询价，确认后换成 `--yes` 提交。全云端只需 Python 3 和 ffprobe。[完整命令、上传内容和断线续传](docs/dubbing-api.zh-CN.md)
 
-Studio 默认使用本地模型，加 `--backend api` 即可调用云端翻译和配音。需要分享网页时，在命令末尾加 `--public`。[分配 GPU、查看日志与停止服务](docs/installation.zh-CN.md#operations) · [画布操作](docs/studio.md)
+**先审配音。** 加 `--output-type audio` 只导出混音 WAV。加 `--lipsync off` 则导出换了配音、保留原画面的 MP4。
 
-### 云端配音与已有音轨
-
-设置 `LIGHTX2V_API_KEY` 即可调用 LightX2V API 克隆音色和合成语音。翻译模型单独配置，[API 启动示例](docs/installation.zh-CN.md#api)使用 TokenHub 翻译。
-
-已有完整混音时，给 `main.py` 译制命令加上 `--soundtrack mix.wav --subtitles lines.jsonl`。字幕文件采用 UTF-8 编码，每行一条，例如 `{"start":0.2,"end":1.4,"text":"你好"}`，时间单位为秒。音轨与视频的时长差不能超过 150 毫秒。程序直接使用这份混音，仍可同步口型。
-
-### 八张 L40S 部署译制 API
-
-每个 worker 按顺序执行完整的视频译制流程。TokenHub 翻译对白，本地 Qwen3-TTS 按角色音色生成译音，LightX2V TBDub 渲染口型。首次部署或更新时，先准备两个仓库、运行环境和共享模型包。[L40S 部署 skill](.agents/skills/deploy-lightdubber-l40s/SKILL.md)
-
-在 LightDubber 根目录为 GPU 0–7 选择一种启动方式。切换前先停止当前服务。
-
-| 部署方式 | 默认任务槽数 | GPU 分工 | 启动命令 |
-| --- | ---: | --- | --- |
-| 单卡一个 worker，共八个 | 32 | 每张卡运行自己任务的全部本地模型，业务端口为 18320–18327。 | `bash scripts/serve_gpus.sh` |
-| 八卡一个 worker | 4 | GPU 0 运行语音与人脸模型，TBDub 在 GPU 0–7 上做序列并行（SP），业务端口为 18320。 | `.venv/bin/python -m scripts.serve_gpu --sp-gpus 0,1,2,3,4,5,6,7` |
-
-本机同时提交 8 条 2 秒短片，八个单卡 worker 共用 36.3 秒，八卡单 worker 用 202.7 秒。单独渲染一段 125 帧口型，单卡用时 10.11 秒，SP8 用时 8.45 秒。[测试条件与结果](docs/local-precision.md#八张-l40s-上的部署对照)
-
-服务就绪后，从同机另一个终端提交视频。客户端自动选择空闲 worker，并下载成片、原文和译文。八卡单 worker 可加 `--api http://127.0.0.1:18320` 直接投到该队列。[并发提交与就绪检查](.agents/skills/deploy-lightdubber-l40s/SKILL.md) · [L40S 性能实测](docs/local-precision.md)
+**已有配音。** 把定稿混音存为 `mix.wav`，交给本地 TBDub。无需重跑翻译和配音。
 
 ```bash
-.venv/bin/python scripts/dub_video.py --source input.mp4 \
-  --target-language en --output outputs/example/final.mp4
+./lightdubber lipsync examples/dialogue.mp4 --audio mix.wav
 ```
 
-## 输出与开发
+保留原片对白，让混音从同一时间点开始。可选传 SRT 或逐句 JSONL。画外音、遮挡或说话人不确定的片段可能只换声音。
 
-L40S API 在每个成功任务的 `output/` 目录保留四个文件，分别是上传原片 `original.<扩展名>`、成片（通常为 `final.mp4`）、原文 `source.txt` 和译文 `translated.txt`。执行了配音的任务可从 `GET /api/jobs/{id}` 查看翻译和本地 TTS 各自的耗时。[任务和分阶段日志位置](docs/installation.zh-CN.md#logs)
+[怎样检查哪些镜头改了口型](docs/services.zh-CN.md#soundtrack)
+
+<a id="pipeline"></a>
+<a id="语言支持"></a>
+
+## 本地模型和语言
+
+默认用 Qwen3.5-9B 翻译、Qwen3-TTS 配音、LightX2V 运行 TBDub。可译成中文、英语、日语、韩语、德语、法语、俄语、葡萄牙语、西班牙语和意大利语。原片还支持粤语。[语言代码](runtime/languages.py)
 
 <details>
-<summary>目录结构与阶段接口</summary>
+<summary>查看本地处理流程</summary>
 
-```text
-main.py                  命令行入口
-runtime/                 管线、配置、客户端与常驻模型进程
-stages/
-  prepare/               视频与音频标准化
-  recognition/           ASR、对齐、声学说话人标签
-  speakers/              人脸检测、活跃说话人、身份绑定
-  separation/            对白与背景分离
-  speech/                翻译与语音合成
-  lipsync/               裁剪规划与 LightX2V 请求
-  postprocess/           混音、回贴与导出
-workflow/                节点、工作流执行与结果复用
-studio/                  画布 API、工作流存储与执行队列
-web/                     上传、任务队列、结果查看与前端静态文件
-scripts/                 安装、下载与服务启动脚本
-```
-
-CLI 和网页 worker 共用 `Pipeline`。模型阶段在 `run.py` 暴露 `run_stage(...)`，在 `model.py` 放模型或服务适配，在 `utils.py` 放工具函数；导出阶段按音频、视频职责组织模块。`runtime/paths.py` 统一管理任务文件路径。S3FD、LoCoNet 和 SAM-Audio 推理代码放在使用它们的阶段目录内。
-
-TTS 对相同请求复用已有音频。人脸检测缓存固定形状的先验框，并行处理帧编码与检测。CPU 回归测试覆盖缓存、阶段调度和任务续跑：
-
-```bash
-.venv/bin/python -m unittest discover -s tests -v
-```
+![说话人识别、翻译、配音、口型同步和合成](docs/assets/lightdubber-pipeline-v2.png)
 
 </details>
 
-## 致谢
+[部署与排错](docs/installation.zh-CN.md) · [任务队列与独立服务](docs/services.zh-CN.md) · [可选 L40S FP8 部署](.agents/skills/deploy-lightdubber-l40s/SKILL.md) · [代码结构](docs/services.zh-CN.md#code) · [推理性能](docs/inference-performance.md)
 
-项目基于 [LightX2V](https://github.com/ModelTC/LightX2V)、[LightLLM](https://github.com/ModelTC/LightLLM) 及 [SOURCES.json](SOURCES.json) 中列出的上游模型构建，原始许可证与声明保留在 [licenses/](licenses/) 中。本地翻译也可使用 [vLLM](https://github.com/vllm-project/vllm) 后端。
+## 许可与致谢
+
+请先获得视频、声音及人物使用授权。模型条款分别适用。[InsightFace 公开预训练权重](https://github.com/deepinsight/insightface#license)有非商业研究限制，商业发行前请取得相应许可或替换受限模型。
+
+感谢 [LightX2V](https://github.com/ModelTC/LightX2V)、[vLLM](https://github.com/vllm-project/vllm)、[LightLLM](https://github.com/ModelTC/LightLLM) 和各上游项目。[模型及代码来源](SOURCES.json) · [第三方许可](licenses/)

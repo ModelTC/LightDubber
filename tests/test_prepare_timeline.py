@@ -40,6 +40,20 @@ class PrepareTimelineTest(unittest.TestCase):
                 self.assertGreater(max(pcm[18000:]), 1000)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_timed_mix_keeps_final_frame_when_video_rounds_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source.mp4", root / "target.wav"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=s=32x32:r=30", "-frames:v", "32", "-c:v", "libx264", str(source)], check=True)
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=220:duration=1.08", str(target)], check=True)
+            for timed, frames in [(True, 27), (False, 26)]:
+                result = run_stage(video=source, work_dir=root / str(timed), video_only=True,
+                                   target_audio=target, timed=timed)
+                self.assertEqual(int(result["working"]["streams"][0]["nb_frames"]), frames)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_standalone_retains_later_original_audio_for_speaker_detection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

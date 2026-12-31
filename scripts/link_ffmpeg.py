@@ -4,12 +4,16 @@ import sys
 from pathlib import Path
 
 import av
+import imageio_ffmpeg
 
 
 def main():
     libraries = Path(av.__file__).resolve().parent.parent / "av.libs"
     destination = Path(sys.prefix) / "lib/ffmpeg"
     destination.mkdir(exist_ok=True)
+    executable = destination / "ffmpeg"
+    if not executable.exists():
+        executable.symlink_to(imageio_ffmpeg.get_ffmpeg_exe())
     ffmpeg = {"libavcodec", "libavdevice", "libavfilter", "libavformat", "libavutil",
               "libpostproc", "libswresample", "libswscale"}
     for library in libraries.glob("*.so.*"):

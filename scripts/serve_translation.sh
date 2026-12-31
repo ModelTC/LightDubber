@@ -24,11 +24,15 @@ case "$TRANSLATION_BACKEND" in
       --mem_fraction "$GPU_MEMORY_UTILIZATION" "$@"
     ;;
   vllm)
+    if [[ ${DUB_STAGED:-0} == 1 ]]; then
+      set -- --enforce-eager --kv-cache-memory-bytes $((1536 * 1024 * 1024)) --max-num-batched-tokens 1024 "$@"
+    fi
     exec "${VLLM_BIN:-vllm}" serve "$MODEL_PATH" \
       --served-model-name "$MODEL_NAME" \
       --host "$HOST" --port "$PORT" \
       --tensor-parallel-size 1 --dtype bfloat16 \
       --language-model-only --max-model-len "$MODEL_MAX_LENGTH" --max-num-seqs 8 \
+      --gdn-prefill-backend triton \
       --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" \
       --default-chat-template-kwargs '{"enable_thinking":false}' "$@"
     ;;

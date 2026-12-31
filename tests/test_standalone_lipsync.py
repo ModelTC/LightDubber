@@ -10,6 +10,7 @@ import numpy as np
 from runtime.utils import read_json, write_json
 from stages.lipsync.speaker_binding import bind_replacement
 from stages.lipsync.standalone import active_frames, visible_windows, run_stage
+from stages.postprocess.run import index_jobs
 from stages.prepare.run import run_stage as prepare_video
 from stages.speakers.identity import normalize_tracks
 
@@ -52,6 +53,7 @@ class StandalonePlanTests(unittest.TestCase):
                 run_stage(vision=vision, audio=source, output=plan)
             planned = read_json(plan)
             self.assertEqual(planned["output_mode"], "lipsync")
+            self.assertFalse(planned["timed"])
             (job,) = planned["jobs"]
             self.assertEqual(job["target_speech_intervals"],
                              [{"start": 0, "end": .08}, {"start": .16, "end": .24}])
@@ -93,6 +95,14 @@ class StandalonePlanTests(unittest.TestCase):
         labels, bindings, _ = bind_replacement(vision, identity, diarization)
         self.assertEqual(bindings, {"speaker_1": "a", "speaker_0": "b"})
         self.assertIsNone(labels[82])
+
+        merged = {"source": [turn("same", 0, 2)],
+                  "target": [turn("line1", 0, 1), turn("line2", 1, 2)]}
+        labels, people, _ = bind_replacement(vision, identity, merged)
+        self.assertEqual([people.get(label) for label in labels], ["a"] * 25 + ["b"] * 25 + [None] * 50)
+        self.assertEqual(bind_replacement(vision, identity, merged, timed=True)[1],
+                         {"line1": "a", "line2": "b"})
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, value in (("vision", vision), ("identity", identity), ("diarization", diarization)):
@@ -114,10 +124,51 @@ class StandalonePlanTests(unittest.TestCase):
                              [{"start": 2.0, "end": 3.2}, {"start": 3.4, "end": 4.0}])
             self.assertEqual(b["target_speech_intervals"], [{"start": 1.0, "end": 2.0}])
             self.assertEqual(plan["speaker_binding"]["skipped_speech_frames"], 5)
+            # Both faces are visible. Only the speaker gets a patch, never the listener or the overlap.
+            rendered = [dict(job, status="complete", frame_directory=job["person_id"],
+                             frames_rendered=job["end_frame"] - job["start_frame"]) for job in plan["jobs"]]
+            edits = index_jobs(plan, dict(plan, status="complete", jobs=rendered))
+            self.assertEqual([[patch[0].parent.name for patch in frame] for frame in edits],
+                             [["a"]] * 25 + [["b"]] * 25 + [["a"]] * 30 + [[]] * 5 + [["a"]] * 15)
             with wave.open(first_a["drive_audio_path"]) as audio:
                 drive = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
             np.testing.assert_array_equal(drive[:25 * 640], samples[:25 * 640])
             self.assertFalse(drive[25 * 640:].any())
+
+            # A pause within a subtitle can split one voice into two detected turns.
+            write_json(root / "diarization.json", {"source": [turn("s", 1, 1.4), turn("s", 1.44, 2)]})
+            run_stage(vision=root / "vision.json", audio=root / "audio.wav", output=root / "plan.json",
+                      identity=root / "identity.json", diarization=root / "diarization.json",
+                      cues=[{"start": 1, "end": 2, "text": "One line."}])
+            plan = read_json(root / "plan.json")
+            self.assertEqual([job["person_id"] for job in plan["jobs"]], ["b"])
+            self.assertEqual(plan["speaker_binding"]["skipped_speech_frames"], 0)
+
+    def test_unmatched_voice_follows_active_faces_by_shot_and_turn(self):
+        vision = {"fps": 25, "frames": 100,
+                  "shots": [{"start_frame": 0, "end_frame": 25}, {"start_frame": 25, "end_frame": 100}],
+                  "tracks": [{"id": "a", "frames": list(range(100)),
+                              "asd_scores": [2] * 25 + [-2] * 30 + [2] * 45},
+                             {"id": "b", "frames": list(range(100)),
+                              "asd_scores": [-2] * 25 + [2] * 30 + [-2] * 20 + [2] * 25}]}
+        identity = {"track_to_person": {"a": "left", "b": "right"}, "tracks": vision["tracks"]}
+        turns = {"source": [{"speaker_id": "s", "start": 0, "end": 4}],
+                 "target": [{"speaker_id": "t", "start": 0, "end": 2},
+                            {"speaker_id": "t", "start": 2.2, "end": 3},
+                            {"speaker_id": "t", "start": 3.2, "end": 4}]}
+        labels, people, report = bind_replacement(vision, identity, turns)
+        self.assertEqual([people.get(label) for label in labels],
+                         ["left"] * 25 + ["right"] * 25 + [None] * 5 + ["left"] * 20 + [None] * 25)
+        self.assertEqual(report["unmatched_target_speakers"], [])
+        # The same frame evidence must not rescue overlapping voices or a sub-threshold fragment.
+        turns["target"] = [{"speaker_id": "t", "start": 0, "end": 1},
+                           {"speaker_id": "other", "start": .28, "end": 1}]
+        labels, people, report = bind_replacement(vision, identity, turns)
+        self.assertEqual(people, {})
+        self.assertEqual(report["unmatched_target_speakers"], ["other", "t"])
+        # A supplied cue spanning two different faces stays ambiguous.
+        turns["target"] = [{"speaker_id": "cue", "start": 0, "end": 2}]
+        self.assertEqual(bind_replacement(vision, identity, turns, timed=True)[1], {})
 
     def test_target_with_conflicting_timing_is_left_unbound(self):
         from stages.lipsync.speaker_binding import replacement_people
@@ -155,6 +206,7 @@ class StandalonePlanTests(unittest.TestCase):
                 plan_path = root / "plan.json"
                 run_stage(vision=vision_path, audio=audio_path, output=plan_path, identity=identity_path)
                 plan = read_json(plan_path)
+                self.assertFalse(plan["timed"])
                 self.assertEqual(plan["speaker_binding"], {"mode": "first_visible_person", "person_id": "a",
                                                            "unmatched_target_speakers": [], "skipped_speech_frames": 30})
                 self.assertEqual([(job["person_id"], job["start_frame"], job["end_frame"]) for job in plan["jobs"]],

@@ -164,6 +164,9 @@ class Translator:
             ],
             "stream": False,
         }
+        if self.backend == "vllm" and os.getenv("DUB_STAGED") == "1":
+            from runtime.scheduler import StageClient
+            StageClient(os.environ["DUB_STAGE_SOCKET"]).activate("translation")
         response = request_api(self.session.post, f"{self.url}/chat/completions", "LLM translation",
                                attempts=self.attempts, json=payload, timeout=(10, 300))
         choice = response.json()["choices"][0]

@@ -20,6 +20,11 @@ def run(config_path, gpu):
     config_path = Path(config_path).absolute()
     signature = hashlib.sha256(config_path.read_bytes()).hexdigest()
     pool = StageClient(os.environ["DUB_STAGE_SOCKET"])
+    staged = os.getenv("DUB_STAGED") == "1"
+    if staged:
+        # A canceled job may have lost its worker before it could unload.
+        pool.log_path = config_path.parent / "scheduler.log"
+        pool.activate("idle")
     channel.send({"type": "ready"})
     while True:
         try:
@@ -41,7 +46,9 @@ def run(config_path, gpu):
                     gpu=request.get("gpu", gpu), source_language=request["source_language"], target_language=request["target_language"],
                     dubbing_input=request.get("dubbing_input"), soundtrack=inputs / "soundtrack.wav" if external else None,
                     subtitles=inputs / "subtitles.jsonl" if external else None,
-                    sync_lips=request.get("sync_lips", True),
+                    sync_lips=request.get("sync_lips", True), output_type=request.get("output_type", "video"),
+                    input_subtitles=request.get("input_subtitles"), export_audio=request.get("export_audio", False),
+                    reviewed=request.get("reviewed", False),
                     target_audio=request.get("target_audio"), output_mode=request.get("output_mode", "dubbing"), resume=request["resume"], analysis_plan=None,
                     source_audio_manifest=None, dialogue=None, merge_speaker_turns=None)
                 run_pipeline(arguments, execute=pool.execute)
@@ -49,6 +56,9 @@ def run(config_path, gpu):
             except Exception as error:
                 traceback.print_exc()
                 result = {"type": "done", "id": request["id"], "ok": False, "error": str(error)}
+            finally:
+                if staged:
+                    pool.activate("idle")
         channel.send(result)
 
 

@@ -72,14 +72,41 @@ def replacement_people(source_labels, target_labels, source_binding, fps):
             in source_binding}
 
 
-def bind_replacement(vision, identity, diarization):
+def match_voices(vision, identity, source, target, *, per_turn):
+    if per_turn:
+        # Diarization can merge adjacent lines spoken by different people.
+        source = [
+            f"{voice}/{cue}" if voice is not None and cue is not None else None
+            for voice, cue in zip(source, target)
+        ]
+    people = source_people(vision, identity, source)
+    return people, replacement_people(source, target, people, vision["fps"])
+
+
+def bind_replacement(vision, identity, diarization, *, timed=False):
     count, fps = vision["frames"], vision["fps"]
     source_labels = exclusive_speakers(diarization["source"], count, fps)
     target_labels = exclusive_speakers(diarization["target"], count, fps)
-    source_binding = source_people(vision, identity, source_labels)
-    target_binding = replacement_people(source_labels, target_labels, source_binding, fps)
+    source_binding, target_binding = match_voices(vision, identity, source_labels, target_labels, per_turn=timed)
+    missing = {turn["speaker_id"] for turn in diarization["target"]} - target_binding.keys()
+    if missing and not timed:
+        # A face can get a different identity after a cut. Retry only unbound voices within each shot.
+        local = [None] * count
+        for shot in vision["shots"]:
+            frames = range(shot["start_frame"], shot["end_frame"])
+            for voice, run in groupby(frames, key=target_labels.__getitem__):
+                if voice in missing:
+                    indices = list(run)
+                    local[indices[0]:indices[-1] + 1] = [f"{voice}@{indices[0]}"] * len(indices)
+        faces, matches = match_voices(vision, identity, source_labels, local, per_turn=True)
+        for frame, label in enumerate(local):
+            if label in matches:
+                missing.discard(target_labels[frame])
+                target_labels[frame] = label
+        source_binding.update(faces)
+        target_binding.update(matches)
     return target_labels, target_binding, {
         "source_to_person": source_binding,
         "target_to_person": target_binding,
-        "unmatched_target_speakers": sorted({turn["speaker_id"] for turn in diarization["target"]} - target_binding.keys()),
+        "unmatched_target_speakers": sorted(missing),
     }

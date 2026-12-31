@@ -64,6 +64,12 @@ class StageClient:
             raise RuntimeError("Shared model scheduler exited during inference")
         return completed_call(python, call, json.loads(line), check)
 
+    def activate(self, phase):
+        request = FunctionCall("runtime.scheduler", "activate", {"phase": phase})
+        result = self.call("", request, check=False)
+        if result.returncode:
+            raise RuntimeError(result.stderr or f"Cannot switch GPU to {phase}")
+
     def __call__(self, python, call, capture, check):
         if (call.module, call.function) in GPU_CALLS:
             return self.call(python, call, capture, check)
@@ -78,16 +84,26 @@ class StageClient:
         if (call.module, call.function) in GPU_CALLS:
             StageClient(self.name, log_path).call(python, call)
         else:
-            execute_stage(python, call, log_path,
-                          {**environment, "CUDA_VISIBLE_DEVICES": "", "DUB_STAGE_SOCKET": self.name,
-                           "DUB_STAGE_LOG": str(log_path)})
+            staged = os.getenv("DUB_STAGED") == "1" and call.module in ("stages.speech.run", "stages.lipsync.run")
+            client = StageClient(self.name, log_path)
+            try:
+                if staged and call.module == "stages.lipsync.run":
+                    client.activate("render")
+                execute_stage(python, call, log_path,
+                              {**environment, "CUDA_VISIBLE_DEVICES": "", "DUB_STAGE_SOCKET": self.name,
+                               "DUB_STAGE_LOG": str(log_path)})
+            finally:
+                if staged:
+                    client.activate("idle")
 
 
 class ModelRequest(socketserver.StreamRequestHandler):
     def handle(self):
         request = json.loads(self.rfile.readline())
         call = FunctionCall(**request["call"])
-        if (call.module, call.function) not in GPU_CALLS:
+        activation = (os.getenv("DUB_STAGED") == "1" and
+                      (call.module, call.function) == ("runtime.scheduler", "activate"))
+        if not activation and (call.module, call.function) not in GPU_CALLS:
             raise ValueError("Operation is not a GPU stage")
         future = Future()
         self.server.pending.put((request, future, self.connection, time.perf_counter()))
@@ -151,6 +167,9 @@ class ModelServer(socketserver.ThreadingUnixStreamServer):
 
 
 def start_pool(config, config_path, log_directory, gpu, warmup=True):
+    if os.getenv("DUB_STAGED") == "1":
+        from runtime.staged import StagedPool
+        return StagedPool(config, config_path, gpu, log_directory / f"gpu{gpu}")
     return StagePool(config, config_path, gpu, log_directory / f"gpu{gpu}", warmup=warmup)
 
 

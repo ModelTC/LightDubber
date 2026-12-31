@@ -25,51 +25,31 @@ docker run -dit --name lightdubber-l40s --gpus all --ipc=host \
 docker exec -it lightdubber-l40s bash
 ```
 
-## 获取和更新两个仓库
+## 准备环境
 
-新部署时，在同一个工作目录下克隆两个仓库的 `main`。LightDubber 启动口型服务时会从指定的 LightX2V 工作树直接导入代码。
+这里使用专用 FP8 模型包。先确认能读取[权重仓库](https://huggingface.co/lightx2v/LightDubber)。没有访问权限的用户可以按[单卡安装](../../../docs/installation.zh-CN.md)使用公开 Student 权重。单卡示例的硬件和权重与本节不同。
 
-```bash
-git clone --branch main https://github.com/ModelTC/LightX2V.git
-git clone --branch main https://github.com/ModelTC/LightDubber.git
-cd LightDubber
-export LIGHTX2V_PATH="$(cd ../LightX2V && pwd)"
-```
-
-已有部署时，先暂停提交端的新请求，等已提交任务全部进入终态。在运行部署命令的终端按 Ctrl+C，等启动器退出、shell 提示符返回，再从 LightDubber 根目录更新两个跟踪 `main` 的部署副本。
+从 LightDubber 仓库根目录运行。先按[系统依赖](../../../docs/installation.zh-CN.md#setup)准备 `uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip` 和编译工具。安装脚本为主程序、Qwen3-TTS 和 TBDub 创建独立的 Python 3.11 环境，并下载固定版本的 LightX2V。主程序与语音环境使用 PyTorch 2.8，口型环境使用 2.11。
 
 ```bash
-export LIGHTX2V_PATH="${LIGHTX2V_PATH:-$(cd ../LightX2V && pwd)}"
-git -C "$LIGHTX2V_PATH" pull --ff-only origin main
-git pull --ff-only origin main
-git -C "$LIGHTX2V_PATH" rev-parse HEAD
 git rev-parse HEAD
+nvidia-smi --query-gpu=index,name,memory.total --format=csv
+bash scripts/install.sh --tbdub
+export LIGHTX2V_PATH="$PWD/.runtime/LightX2V"
+export TBDUB_PYTHON="$PWD/.venv-tbdub/bin/python"
 ```
 
-LightDubber 版本应包含 `scripts/serve_gpu.py --sp-gpus` 和 `scripts/serve_gpus.sh`，LightX2V 的 TBDub 应支持从相邻的 `hubert/` 和 `wan-vae/` 加载权重，以及按序列分片运行口型条件层。如果缺少启动器或加载时仍查找旧布局，核对上述两个提交与发布分支。
-
-## 准备运行环境
-
-当前部署使用 Python 3.11、PyTorch 2.8.0+cu128、SageAttention 2 和 Triton。系统 PATH 需要包含 `git`、`uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip`。Ubuntu 容器缺少 SoX 时可执行 `apt-get update && apt-get install -y sox`。
-
-首次安装时，从 LightDubber 根目录创建三个环境并安装依赖。三个解释器可共享基座的 CUDA 算子，主程序和 Qwen3-TTS 分别安装各自兼容的 Transformers。已有可运行的 LightX2V 解释器可直接设为 `TBDUB_PYTHON` 并复用其口型依赖。
+FP8 配置指定 `sage_attn2`，请在口型环境单独准备与 PyTorch、CUDA 和显卡匹配的 [SageAttention 2](https://github.com/thu-ml/SageAttention)。运行下列检查，缺少依赖时先处理导入错误。
 
 ```bash
-nvidia-smi --query-gpu=index,name,memory.total --format=csv
-python -m venv --system-site-packages .venv .venv-tts .venv-tbdub
-bash scripts/install.sh --tts local
-export TBDUB_PYTHON="$PWD/.venv-tbdub/bin/python"
-"$TBDUB_PYTHON" -m pip install -e "${LIGHTX2V_PATH}[tbdub]" \
-  'torch==2.8.0+cu128' 'torchvision==0.23.0+cu128' 'torchaudio==2.8.0+cu128' \
-  scikit-image==0.25.2 pillow-heif==1.9.0
-"$TBDUB_PYTHON" -c 'import torch, triton, flashinfer; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
+"$TBDUB_PYTHON" -c 'import torch, triton; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
 ```
 
 单卡和序列并行共用 [TBDub 配置](../../../configs/tbdub_fp8_l40s.json)。确认 LightX2V 支持 `fp8-triton`，并将自定义配置中的 `dit_quant_scheme` 和 `tbdub_projection_scheme` 都设为 `fp8-triton`。主程序和本地 TTS 仍可通过 `SGL_KERNEL_WHEEL` 安装匹配的 SGL 内核。
 
 ## 下载模型
 
-两种拓扑共读一份权重。可把 `MODEL_DIR` 和 `DUB_RUN_ROOT` 设到本地 NVMe 的绝对路径。默认创建上传时对运行卷的剩余空间要求为 21 GiB，需另外给八个在途视频和中间文件留足空间。模型包在 Hugging Face 发布后，运行以下命令。需要鉴权时用具有读取权限的账号登录 `hf`。
+两种拓扑共读一份权重。可把 `MODEL_DIR` 和 `DUB_RUN_ROOT` 设到本地 NVMe 的绝对路径。默认创建上传时对运行卷的剩余空间要求为 21 GiB，需另外给八个在途视频和中间文件留足空间。需要鉴权时用有读取权限的账号登录 `hf`。
 
 ```bash
 export MODEL_DIR="${MODEL_DIR:-$PWD/models}"
@@ -82,10 +62,10 @@ bash scripts/download_models.sh worker
 
 ## 启动与验收
 
-设置 TokenHub 的翻译凭据。已由环境注入密钥时可以直接执行检查命令；也支持 LightDubber 上级目录的私有 `key` 文件，格式为一行 `tokenhub <密钥>`。如需选用账号下的其他模型，通过 `TRANSLATION_MODEL` 设置完整模型 ID。检查命令会实际提交一条短句。需要断开终端后持续运行时，可在 tmux 会话中执行这一节。
+通过环境变量提供 TokenHub 的翻译凭据。如需选用账号下的其他模型，通过 `TRANSLATION_MODEL` 设置完整模型 ID。检查命令会实际提交一条短句。需要断开终端后持续运行时，可在 tmux 会话中执行这一节。
 
 ```bash
-if [[ -z ${TOKENHUB_API_KEY:-} && ! -r ../key ]]; then
+if [[ -z ${TOKENHUB_API_KEY:-} ]]; then
   read -rsp 'TokenHub API key: ' TOKENHUB_API_KEY
   echo
   export TOKENHUB_API_KEY
@@ -162,7 +142,7 @@ PY
   --target-language en --output outputs/example/final.mp4
 ```
 
-本机测试可将 `--source` 换成 `../翻译测试case/3af56437-33ba-4fb9-b24e-eee2d33f666f-output_video.mp4`，用 `--target-language ja` 生成日语配音和口型。
+本机测试可用 `--source examples/dialogue.mp4 --target-language ja` 检查日语配音和口型。
 
 多视频可直接用同一客户端函数并发提交。以下示例将 `inputs/` 下的 MP4 译成英语，每个输入各用一个结果目录，最多同时处理八个。同一 Linux 网络命名空间中的自动提交会先预留一个空闲任务槽，再上传视频。全部占用时，新调用等待任务槽释放，选卡和等待任务完成共用 `--timeout` 的预算，默认 14,400 秒。如果所有端口都未就绪，先按上一节检查服务。
 

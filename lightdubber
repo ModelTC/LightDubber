@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Install, start and use a single-GPU LightDubber workspace."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from runtime.languages import target_languages
+from scripts.weights import check_weights
+
+ROOT = Path(__file__).resolve().parent
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("setup", help="Install Python packages and download models")
+    start = commands.add_parser("start", help="Run the workbench or Studio")
+    check = commands.add_parser("check", help="Check weights, GPU, ports and free space before starting")
+    for command in (setup, start, check):
+        command.add_argument("--backend", choices=("local", "api"), default="local",
+                             help="Translation and speech synthesis (default: local)")
+    for command in (start, check):
+        command.add_argument("--gpu", type=int, default=0, help="NVIDIA device index (default: 0)")
+    start.add_argument("--ui", choices=("web", "studio"), default="web")
+    start.add_argument("--low-vram", action="store_true",
+                       help="Load local models in stages on one GPU (workbench only)")
+    start.add_argument("--lipsync-precision", choices=("fp8", "bf16"),
+                       help="TBDub Student precision (FP8 with --low-vram, otherwise BF16)")
+    start.add_argument("--download", action="store_true", help="Download missing models before starting")
+    only = setup.add_mutually_exclusive_group()
+    only.add_argument("--packages-only", action="store_true")
+    only.add_argument("--models-only", action="store_true")
+    cancel = commands.add_parser("cancel", help="Cancel a cloud task using its receipt")
+    cancel.add_argument("receipt", type=Path)
+    cancel.add_argument("--api-url", help="Platform origin (default: LIGHTX2V_API_URL)")
+    translate = commands.add_parser("translate", help="Translate a video locally or via the platform API")
+    translate.add_argument("--to", required=True, help="Target language code, e.g. en or ja")
+    translate.add_argument("--dub", choices=("local", "seed", "lightdubber-api"), default="local")
+    translate.add_argument("--no-sync-lips", action="store_true", help="Alias for --lipsync off")
+    translate.add_argument("--output-type", choices=("video", "audio"), default="video")
+    translate.add_argument("--dubbing-config", type=Path, help="Seed dubbing options in a JSON file")
+    translate.add_argument("--custom-subtitle", type=Path, help="Reviewed target-language SRT for Seed")
+    translate.add_argument("--include", nargs="+", help="Additional cloud dubbing outputs, e.g. audio subtitles.srt")
+    sync = commands.add_parser("lipsync", help="Match a video to an existing dubbed soundtrack")
+    sync.add_argument("--audio", type=Path, required=True, help="Full soundtrack, including background audio")
+    sync.add_argument("--subtitles", type=Path, help="SRT or JSONL on the soundtrack timeline")
+    for client in (translate, sync):
+        modes = ("local", "api", "off") if client is translate else ("local", "api")
+        client.add_argument("--lipsync", choices=modes, help="Lip sync provider (default: local)")
+        client.add_argument("--api-url", help="Platform origin (default: LIGHTX2V_API_URL)")
+        client.add_argument("--receipt", type=Path, help="Cloud task receipt used to resume or download again")
+        client.add_argument("--quote", action="store_true", help="Estimate credits without uploading media")
+        client.add_argument("--retry-failed", action="store_true", help="Resume a failed cloud task by ID with --yes")
+        client.add_argument("--yes", action="store_true", help="Confirm upload and use of cloud credits")
+        client.add_argument("video", type=Path)
+        client.add_argument("--output", type=Path, help="Default: <video>.<language or lipsync>.mp4")
+    args = parser.parse_args()
+    if args.command == "start":
+        if args.low_vram and (args.backend != "local" or args.ui != "web"):
+            parser.error("--low-vram requires the local workbench")
+        if not args.lipsync_precision:
+            args.lipsync_precision = "fp8" if args.low_vram else "bf16"
+    if getattr(args, "gpu", 0) < 0:
+        parser.error("--gpu expects a non-negative device index")
+    if args.command in ("translate", "lipsync"):
+        suffix = getattr(args, "to", "lipsync")
+        audio = getattr(args, "output_type", None) == "audio"
+        if args.command == "translate":
+            if args.no_sync_lips or audio:
+                if args.lipsync not in (None, "off"):
+                    parser.error("Cannot enable lip sync with --no-sync-lips or --output-type audio")
+                args.lipsync = "off"
+            if not suffix.replace("-", "").isalpha() or (args.dub == "local" and
+                    not any(suffix in target_languages(k) for k in ("lightx2v", "qwen3tts"))):
+                parser.error("Unknown target language code")
+            if (args.dubbing_config or args.custom_subtitle) and args.dub != "seed":
+                parser.error("Reviewed subtitles and dubbing options require --dub seed")
+            if args.include and args.dub == "local":
+                parser.error("--include is for cloud dubbing")
+        args.lipsync = args.lipsync or "local"
+        ext = ".wav" if audio else ".mp4"
+        args.output = (args.output or args.video.with_suffix(f".{suffix}{ext}")).with_suffix(ext)
+        inputs = {p.resolve() for p in (args.video, getattr(args, "audio", None), getattr(args, "subtitles", None),
+                                       getattr(args, "custom_subtitle", None), getattr(args, "dubbing_config", None)) if p}
+        from scripts.hybrid import EXTENSIONS, output_file
+
+        suffixes = {ext}
+        if args.command == "translate":
+            cloud = args.dub != "local"
+            if not cloud:
+                suffixes.update((".srt", ".source.txt", ".translated.txt"))
+            if audio or cloud and args.lipsync == "local" or not cloud and args.lipsync == "api":
+                suffixes.update((".wav", ".jsonl"))
+            for name in args.include or ():
+                if name not in EXTENSIONS or name == "video":
+                    parser.error(f"Unsupported output: {name}")
+                suffixes.add(EXTENSIONS[name])
+        if args.lipsync != "off":
+            suffixes.add(".lipsync.json")
+        outputs = {output_file(args.output, s).resolve() for s in suffixes}
+        receipt = args.receipt or args.output.with_suffix(".task.json")
+        if inputs & outputs or receipt.resolve() in inputs | outputs:
+            parser.error("Choose a different output or receipt path")
+    return args
+
+
+def download(models, local):
+    if check_weights(models, local):
+        subprocess.run(["bash", "scripts/download_models.sh", "all" if local else "api"], check=True)
+    print("Verifying model checksums...", flush=True)
+    missing = check_weights(models, local, verify=True)
+    if missing:
+        sys.exit("Missing or invalid files:\n  " + "\n  ".join(missing))
+    print("Models ready.", flush=True)
+
+
+def main():
+    args = arguments()
+    env = os.environ
+    runtime = Path(env.get("DUB_RUNTIME", ROOT / ".runtime")).resolve()
+    models = Path(env.get("MODEL_DIR", ROOT / "models")).resolve()
+    env.update(DUB_RUNTIME=str(runtime), MODEL_DIR=str(models))
+    for name, folder in (("DUB", "main"), ("TBDUB", "tbdub"), ("TTS", "tts"), ("VLLM", "vllm")):
+        directory = runtime / folder
+        env[name + "_ENV"] = str(directory)
+        if name == "VLLM":
+            env["VLLM_BIN"] = str(directory / "bin/vllm")
+        else:
+            env[name + "_PYTHON"] = str(directory / "bin/python")
+    env["LIGHTX2V_PATH"] = str(runtime / "LightX2V")
+    env["PATH"] = str(runtime / "main/lib/ffmpeg") + os.pathsep + env["PATH"]
+    python = env["DUB_PYTHON"]
+    port = env.setdefault("PORT", "18320")
+    if args.command in ("translate", "lipsync", "cancel"):
+        from scripts.hybrid import run
+
+        try:
+            return run(args, python, port)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            sys.exit(str(error))
+
+    os.chdir(ROOT)
+    local = args.backend == "local"
+    if args.command == "setup":
+        tools = ["curl", "unzip"] if args.models_only else ["uv", "curl", "tar", "sha256sum", "unzip", "ffprobe"]
+        if local and not args.models_only:
+            tools.append("sox")
+        missing = [tool for tool in tools if not shutil.which(tool)]
+        if missing:
+            sys.exit("Install these system tools first: " + ", ".join(missing))
+        if not args.models_only:
+            options = ["--translation", "vllm"] if local else ["--tts", "api"]
+            subprocess.run(["bash", "scripts/install.sh", "--tbdub", *options], check=True)
+        if not args.packages_only:
+            download(models, local)
+            print(f"Next: ./lightdubber check --backend {args.backend} --gpu 0")
+        return
+    executables = [python, env["TBDUB_PYTHON"], "ffmpeg", "ffprobe"]
+    if local:
+        executables += [env["VLLM_BIN"], env["TTS_PYTHON"], "sox"]
+    missing = [x for x in executables if not shutil.which(x)]
+    if not (runtime / "LightX2V/lightx2v").is_dir():
+        missing.append("LightX2V")
+    if not missing and args.command == "start" and args.download and check_weights(models, local):
+        download(models, local)
+    missing.extend(check_weights(models, local, verify=args.command == "check"))
+    if missing:
+        sys.exit("Missing or invalid files:\n  " + "\n  ".join(missing) +
+                 f"\nRun ./lightdubber setup --backend {args.backend}")
+    gpu = str(args.gpu)
+    env.update(DUB_GPUS=gpu, TBDUB_GPUS=gpu, TRANSLATION_GPU=gpu, TRANSLATION_BACKEND="vllm")
+    if args.command == "check":
+        env["CUDA_VISIBLE_DEVICES"] = gpu
+        os.execv(python, [python, "-m", "scripts.check_runtime", args.backend])
+    env.pop("DUB_STAGED", None)
+    env["DUB_FP8_LIPSYNC"] = "1" if args.lipsync_precision == "fp8" else "0"
+    if args.low_vram:
+        env.update(DUB_STAGED="1", DUB_LOW_VRAM="1", DUB_JOBS_PER_GPU="1")
+    env.setdefault("DUB_JOBS_PER_GPU", "1")
+    env.setdefault("HF_HUB_OFFLINE", "1")
+    env.setdefault("VLLM_NO_USAGE_STATS", "1")
+    env.setdefault("STARTUP_TIMEOUT", "1800")
+    env.setdefault("GPU_MEMORY_UTILIZATION", "0.28")
+    env.setdefault("MODEL_MAX_LENGTH", "8192")
+    ui = ["studio", "--backend", args.backend] if args.ui == "studio" else [args.backend]
+    os.execv(python, [python, "-m", "scripts.serve", *ui])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

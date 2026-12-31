@@ -152,6 +152,20 @@ def run_directory(root, mode):
     return run
 
 
+def fp8_config(directory, python, models):
+    source = models / "tbdub_student.safetensors"
+    target = directory.parent / f"tbdub_student_fp8_{source.stat().st_mtime_ns}.safetensors"
+    if not target.exists():
+        subprocess.run([python, "-m", "scripts.tbdub_fp8", source, target], check=True,
+                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    config = json.loads((ROOT / "configs/tbdub_server.json").read_text())
+    config.update(dit_quantized=True, dit_quantized_ckpt=str(target), dit_quant_scheme="fp8-triton",
+                  tbdub_projection_scheme="fp8-triton")
+    path = directory / "tbdub_fp8.json"
+    path.write_text(json.dumps(config, indent=2))
+    return path
+
+
 def start_models(services, config, backend, workers, checkout, timeout, *, tbdub_config=None, tbdub_model_dir=None):
     models = Path(config["models_dir"])
     waits = []
@@ -168,6 +182,8 @@ def start_models(services, config, backend, workers, checkout, timeout, *, tbdub
                       lambda data: any(model["id"] == config["translation_model"] for model in data["data"])))
     tbdub_python = ROOT / ".venv-tbdub/bin/python" if tbdub_config else config["python"]
     python = executable(os.getenv("TBDUB_PYTHON", tbdub_python))
+    if workers and not tbdub_config and services.env.get("DUB_FP8_LIPSYNC") == "1":
+        tbdub_config = fp8_config(services.directory, python, models / "tbdub")
     for gpu, port, metric in workers:
         name = f"tbdub-{port}"
         env = dict(GPU_ID=gpu, HOST="127.0.0.1", PORT=str(port), METRIC_PORT=str(metric), PYTHON_BIN=python,
@@ -268,7 +284,7 @@ def main():
         services = Services(directory, env)
         page = "/studio" if studio else "/"
         try:
-            if workers:
+            if workers and env.get("DUB_STAGED") != "1":
                 start_models(services, config, backend, workers, checkout, timeout)
             env = dict(DUB_CONFIG=str(path), DUB_DATA_DIR=str(data), DUB_GPUS=gpus, PORT=str(port))
             app = "studio.server:create_app" if studio else "web.server:create_app"

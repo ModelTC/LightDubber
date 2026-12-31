@@ -6,7 +6,7 @@ import signal
 import socket
 import time
 from contextlib import contextmanager
-from subprocess import DEVNULL, STDOUT, Popen
+from subprocess import DEVNULL, STDOUT, Popen, TimeoutExpired
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, build_opener
 
@@ -39,7 +39,8 @@ def exclusive_data(directory):
 
 
 class Services:
-    def __init__(self, directory, env):
+    def __init__(self, directory, env, *, shared_group=False):
+        self.shared_group = shared_group
         self.directory = directory
         self.env = env
         self.children = {}
@@ -47,13 +48,14 @@ class Services:
 
     def start(self, name, command, *, env=None, pass_fds=(), replica=False):
         path = self.directory / f"{name}.log"
-        with path.open("wb") as log:
-            child = Popen(command, stdin=DEVNULL, stdout=log, stderr=STDOUT, start_new_session=True,
+        with path.open("ab" if self.shared_group else "wb") as log:
+            child = Popen(command, stdin=DEVNULL, stdout=log, stderr=STDOUT, start_new_session=not self.shared_group,
                           env={**self.env, **(env or {})}, pass_fds=pass_fds)
         self.children[name] = child
         if replica:
             self.replicas.add(name)
-        print(f"{name} · {path}", flush=True)
+        if not self.shared_group:
+            print(f"{name} · {path}", flush=True)
 
     def check(self, name):
         status = self.children[name].poll()
@@ -102,6 +104,16 @@ class Services:
             time.sleep(.3)
 
     def close(self):
+        if self.shared_group:
+            # The scheduler owns this process group, including on abrupt shutdown.
+            for child in self.children.values():
+                child.terminate()
+                try:
+                    child.wait(timeout=30)
+                except TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            return
         for child in self.children.values():
             signal_group(child.pid, signal.SIGTERM)
         # torchrun waits up to 30s before killing ranks in their own process groups.

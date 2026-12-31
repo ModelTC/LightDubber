@@ -60,7 +60,8 @@ def choose_worker(reservation=None, timeout=14400):
             time.sleep(min(2, remaining))
 
 
-def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None, dubbing_input=None, attempt=0, progress_file=None, dub_stage=None):
+def dub_video(source, target_language, output, api=None, source_language="auto", timeout=14400, output_mode="dubbing", target_audio=None, sync_lips=True, receipt=None, request_id=None, dubbing_input=None, attempt=0, progress_file=None, dub_stage=None,
+              output_type="video", export_audio=False, input_subtitles=None, reviewed=False):
     if output_mode not in ("dubbing", "lipsync"):
         raise ValueError(f"Unknown output mode {output_mode!r}")
     source, output = Path(source), Path(output)
@@ -159,6 +160,14 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                     submission["audio_upload_id"] = upload_file(Path(target_audio))
                 else:
                     submission.update(target_language=target_language, source_language=source_language, sync_lips=sync_lips)
+                if input_subtitles:
+                    submission["input_subtitles"] = [json.loads(line) for line in input_subtitles.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+                if output_type == "audio":
+                    submission.update(output_type="audio", sync_lips=False)
+                if export_audio:
+                    submission["export_audio"] = True
+                if reviewed:
+                    submission["reviewed"] = True
                 if request_id:
                     submission["request_id"] = request_id
                 persist(submission=submission)
@@ -191,7 +200,7 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
             return job["id"]
         if job["status"] != "succeeded":
             raise RuntimeError(f"Job {job['id']} {job['status']}: {job['error']}")
-        result_file = job["result_video_file"]
+        result_file = job["result_audio_file" if output_type == "audio" else "result_video_file"]
         output = output.with_suffix(Path(result_file).suffix)
         if output.resolve() == source.resolve() or (target_audio and output.resolve() == Path(target_audio).resolve()):
             raise ValueError("Choose an output path different from the source")
@@ -199,8 +208,13 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
         files = {result_file: output}
         if output_mode == "dubbing":
             files.update({"source.txt": output.with_suffix(".source.txt"), "translated.txt": output.with_suffix(".translated.txt")})
+        if export_audio:
+            files[job["result_audio_file"]] = output.with_suffix(".wav")
         if "translated.srt" in job["files"]:
             files["translated.srt"] = output.with_suffix(".srt")
+        if any(p.resolve() == source.resolve() or target_audio and p.resolve() == Path(target_audio).resolve()
+               for p in files.values()):
+            raise ValueError("A delivery path would overwrite an input")
         with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
             for name in files:
                 with request("GET", job["files"][name], stream=True) as response, (Path(temporary) / name).open("wb") as handle:
@@ -208,7 +222,7 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                         handle.write(chunk)
             for name, destination in files.items():
                 (Path(temporary) / name).replace(destination)
-        persist(result={key: job[key] for key in ("result_video_file", "translation_skipped", "subtitle_track") if key in job})
+        persist(result={key: job[key] for key in ("result_video_file", "result_audio_file", "translation_skipped", "subtitle_track", "lipsync_report") if key in job})
     return output
 
 
@@ -225,6 +239,10 @@ if __name__ == "__main__":
     parser.add_argument("--no-sync-lips", action="store_false", dest="sync_lips")
     parser.add_argument("--dubbing-input", choices=("speech", "soundtrack"), help="Input supplied by the configured server adapter")
     parser.add_argument("--target-audio", type=Path)
+    parser.add_argument("--output-type", choices=("video", "audio"), default="video")
+    parser.add_argument("--export-audio", action="store_true")
+    parser.add_argument("--input-subtitles", type=Path, help="Sentence-level JSONL for lip sync")
+    parser.add_argument("--reviewed", action="store_true", help="Use a reviewed soundtrack even in the original language")
     parser.add_argument("--source-language", default="auto")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--api", help="Single worker URL (default: reserve an idle local GPU worker)")

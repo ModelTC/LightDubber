@@ -36,7 +36,7 @@ def track_duration(media, stream):
     return Fraction(stream.get("duration") or media["format"]["duration"])
 
 
-def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=None, include_source_audio=False):
+def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=None, include_source_audio=False, audio_only=False, timed=False):
     source = Path(video).resolve()
     work = Path(work_dir).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -47,12 +47,16 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
     if target_audio is not None:
         audio_info = probe(target_audio)
         audio_stream = next(item for item in audio_info["streams"] if item["codec_type"] == "audio")
-        duration = min(track_duration(source_info, stream), track_duration(audio_info, audio_stream))
-        frame_limit = int(duration * 25)
+        video_frames = track_duration(source_info, stream) * 25
+        audio_frames = track_duration(audio_info, audio_stream) * 25
+        # Timed mixes follow the same nearest-frame grid as the original translation.
+        frame_limit = min(int(video_frames + (Fraction(1, 2) if timed else 0)), int(audio_frames))
         if frame_limit < 1:
             raise ValueError("Standalone lip sync requires at least one frame of overlapping media")
     signature = {"source": str(source), "size": source.stat().st_size,
-                 "mtime_ns": source.stat().st_mtime_ns, "max_side": max_side, "working_encoding": "lossless_h264_v1"}
+                 "mtime_ns": source.stat().st_mtime_ns, "max_side": max_side, "working_encoding": "lossless_h264_v2"}
+    if audio_only:
+        signature["audio_only"] = True
     if video_only:
         signature["video_only"] = True
     if include_source_audio:
@@ -75,13 +79,15 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
         temporary = work / "request.tmp"
         temporary.write_text(json.dumps(signature))
         temporary.replace(request_path)
-    filters = ["fps=25"]
+    filters = ["fps=25:start_time=0:round=near"]
     if max_side:
         scale = min(1, max_side / max(stream["width"], stream["height"]))
         width = max(2, int(stream["width"] * scale) // 2 * 2)
         height = max(2, int(stream["height"] * scale) // 2 * 2)
         filters.append(f"scale={width}:{height}")
-    if not prepared.exists():
+    if audio_only:
+        prepared = source
+    elif not prepared.exists():
         temporary = work / "video.partial.mp4"
         encode = ["-vf", ",".join(filters), "-c:v", "libx264", "-crf", "0", "-preset", "fast", "-pix_fmt", "yuv420p"]
         command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0"]
@@ -99,7 +105,7 @@ def run_stage(*, video, work_dir, max_side=0, video_only=False, target_audio=Non
     if analyze_audio and not audio.exists():
         temporary = work / "audio.partial.wav"
         video_stream = next(row for row in working_info["streams"] if row["codec_type"] == "video")
-        video_seconds = (float(track_duration(source_info, stream)) if video_only
+        video_seconds = (float(track_duration(source_info, stream)) if video_only or audio_only
                          else int(video_stream["nb_frames"]) / 25)
         subprocess.run([
             "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source), "-map", "0:a:0",

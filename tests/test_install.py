@@ -35,7 +35,7 @@ class InstallerTests(unittest.TestCase):
             "    python.chmod(0o755)\n")
         uv.chmod(0o755)
         self.environment = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", INSTALL_LOG=str(self.log))
-        for name in ("DUB_ENV", "TTS_ENV", "LIGHTLLM_ENV"):
+        for name in ("DUB_ENV", "TTS_ENV", "LIGHTLLM_ENV", "VLLM_ENV", "TBDUB_ENV", "DUB_PACKAGE_DIR", "DUB_RUNTIME"):
             self.environment.pop(name, None)
         self.config = self.root / "config.local.json"
         self.config.write_text('{"existing": true}')
@@ -65,6 +65,25 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue((self.root / ".venv/bin/python").is_file())
         self.assertFalse((self.root / ".venv-tts").exists())
         self.assertFalse((self.root / ".venv-lightllm").exists())
+
+    def test_quickstart_keeps_the_three_torch_versions_separate(self):
+        revision = "d511638a3c4f36a36bac2e3dcfffcd3037d178d4"
+        source = self.root / ".runtime" / f"LightX2V-{revision}"
+        source.mkdir(parents=True)
+        (source / "pyproject.toml").touch()
+        packages = self.root / "packages"
+        self.environment["DUB_PACKAGE_DIR"] = str(packages)
+        shutil.copy(ROOT / "requirements-unified.txt", self.root)
+        result = self.install("--translation", "vllm", "--tbdub")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installs = {Path(cmd[4]).parents[1].name: cmd for cmd in self.commands() if cmd[1] == "pip"}
+        self.assertIn("torch==2.8.0+cu128", installs[".venv-tts"])
+        self.assertIn("torch==2.11.0+cu128", installs[".venv-tbdub"])
+        self.assertIn("vllm==0.19.1", installs[".venv-vllm"])
+        for cmd in installs.values():
+            self.assertIn("--no-index", cmd)
+            self.assertIn(str(packages / "wheels"), cmd)
+        self.assertEqual((source.parent / "LightX2V").resolve(), source.resolve())
 
     def test_lightllm_is_optional_and_pinned(self):
         result = self.install("--tts", "api", "--translation", "lightllm")

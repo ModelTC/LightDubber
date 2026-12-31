@@ -4,13 +4,13 @@ Studio 按节点展示一条视频的译制过程。可以在原片上核对人�
 
 ## 启动
 
-准备好本地模型后，在 LightDubber 仓库根目录运行下列命令，在浏览器打开 `http://127.0.0.1:18321/studio`。
+想逐句校对，第一次上传就选 Studio。普通网页和 Studio 的项目分开保存。按[安装说明](installation.zh-CN.md)准备好环境后，先停掉占用同一张卡和端口的普通网页，在仓库根目录运行以下命令。
 
 ```bash
-bash scripts/serve.sh studio
+./lightdubber start --ui studio --gpu 0
 ```
 
-如需调用 TokenHub 翻译和 LightX2V API 配音，先设置 `TRANSLATION_MODEL`，再运行 `bash scripts/serve.sh studio --backend api`。如果一键网页已启动模型服务，可用 `studio --config` 接入其配置。TBDub 节点将待生成的口型片段分配给空闲实例。密钥从服务端环境读取。各模式的完整启动命令、GPU 分配和公网访问见[安装与启动](installation.zh-CN.md#studio)。
+打开 [Studio](http://127.0.0.1:18320/studio)。如需外部翻译和配音，按[服务配置](installation.zh-CN.md#api)准备账号，增加 `--backend api`。使用旧命令 `bash scripts/serve.sh studio` 的部署默认使用 18321 端口，也可以通过 `--config` 连接已在运行的模型服务。
 
 ## 使用画布
 
