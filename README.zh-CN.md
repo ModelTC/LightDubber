@@ -25,7 +25,7 @@
 
 ## LightDubber
 
-LightDubber 是一个开源的端到端视频翻译框架，结合说话人识别、跨镜头人物追踪、人声与背景音分离、音色克隆和口型同步等技术，实现短剧、漫剧、访谈等多人对话、复杂切镜场景下的高质量视频翻译。
+LightDubber 是一个端到端视频翻译框架，结合说话人识别、跨镜头人物追踪、人声与背景音分离、音色克隆和口型同步等技术，实现短剧、漫剧、访谈等多人对话、复杂切镜场景下的高质量视频翻译。
 
 在翻译过程中，LightDubber 会保留不同角色的音色、原片的对白节奏、背景音乐和环境声，并为画面中正在说话的角色同步口型。你也可以在本地工作台校对译文、修改配音，或直接导入已有配音进行口型同步。
 
@@ -257,13 +257,21 @@ https://github.com/user-attachments/assets/ccce295b-de07-4bab-b673-823b6f928edf
 
 ## 快速开始
 
-按[安装指南](docs/installation.zh-CN.md#native)启动本地服务，在仓库目录另开一个终端。用这条命令把上面的漫剧译成英语。
+按[安装指南](docs/installation.zh-CN.md#native)启动本地服务后，打开[本地工作台](http://127.0.0.1:18320/)，上传视频，选择目标语言，点击「开始翻译」。
+
+也可以在仓库根目录另开一个终端，直接用命令行翻译。以下示例全程在本地运行，无需 API Key。
+
+**将中文漫剧译成英语**
 
 ```bash
 ./lightdubber translate examples/dialogue.mp4 --to en
 ```
 
-成片是 `examples/dialogue.en.mp4`，原文、译文和可用的 SRT 字幕都保存在同一目录。要给第一组剧情短片配三种语言，跑下面这个循环。
+英文配音版保存在 `examples/dialogue.en.mp4`。原文和译文保存在同一目录，如有 SRT 字幕也会一并导出。
+
+**为同一条视频生成多个语言版本**
+
+以第一组剧情短片为例，依次生成中文、日语和西班牙语配音版。
 
 ```bash
 for lang in zh ja es; do
@@ -271,41 +279,57 @@ for lang in zh ja es; do
 done
 ```
 
-同一条命令也可以[只用 Seed Audio 翻配、只用云端对口型](docs/dubbing-api.zh-CN.md#hybrid)，或[全程在云端运行](docs/dubbing-api.zh-CN.md#cloud)。
+三份成片保存在 `outputs/` 目录，文件名分别以 `.zh.mp4`、`.ja.mp4` 和 `.es.mp4` 结尾。翻译自己的视频时，替换输入文件路径和[语言代码](runtime/languages.py)即可。
 
-也可以打开[本地工作台](http://127.0.0.1:18320/)，上传视频，选择语言，点「开始翻译」。
+**只把翻配或口型同步交给云端**
+
+配置好 [LightX2V API 密钥](docs/dubbing-api.zh-CN.md#cloud)后，在上面的翻译命令后追加参数即可。建议先加 `--quote` 查看费用，确认后将 `--quote` 换成 `--yes` 提交任务。
+
+- **云端翻配，本地对口型**　用 `--dub seed --lipsync local` 调用 Seed Audio。改用云端 LightDubber 时，将 `--dub seed` 换成 `--dub lightdubber-api`。
+- **本地翻配，云端对口型**　用 `--dub local --lipsync api` 将原片、混音和带时间码的台词交给云端 TBDub。
 
 <a id="usage"></a>
 
 ## 为什么选 LightDubber
 
-**台词只说了一半，翻译也该停在一半。** 听听漫剧云端版的最后 5 秒。一个人说到 “Oh, so it was for…” 就停了，另一个人接了句 “Do you have nothing better to do?” 这两句都是 Seed Audio 直接配的，没改稿。
-
-**整季共用一份人名表。** 第一集把「之夏」定成 Summer，后面每集都可以沿用同一份[词表](docs/dubbing-api.zh-CN.md#review)。有定稿也可以直接用 SRT 配音。
-
-**有现成的配音，可以只对口型。** 把原片和配好的音轨交给 [TBDub](docs/dubbing-api.zh-CN.md#mix) 就行。没有字幕也能做。画外音、脸被挡住或分不清谁在说话时，画面可能保持原样。
-
-**三种部署方式。**
-
-| 方式 | 翻译、配音和口型 | 费用 |
-| --- | --- | --- |
-| [全本地](docs/installation.zh-CN.md) | 全在自己的 GPU 上完成，视频留在本机 | 无 API 费用 |
-| [本地 + API](docs/dubbing-api.zh-CN.md#hybrid) | Seed Audio 翻配、本地对口型，或本地翻配、云端对口型 | 只为云端步骤付费 |
-| [全云端](docs/dubbing-api.zh-CN.md#cloud) | 用[网页版](https://x2v.light-ai.top/)或一次 API 请求完成整集，无需显卡 | 按平台报价计费 |
+- **多人对话，分角色配音**　自动识别说话人，保留每个角色的音色、原片的配乐和环境声。短剧中常见的停顿、抢话和打断，也可以用 Seed Audio 更自然地还原。
+- **跨镜头同步口型**　跟踪不同镜头中的同一角色，只为画面中正在说话的人同步口型。遇到画外音、人脸遮挡或无法确定说话人的情况，可能只替换对白。
+- **整季统一译名**　用 Seed Audio 翻译连续剧时，各集可以共用一份[术语表](docs/dubbing-api.zh-CN.md#review)，统一人名、地名和专有名词的译法。
+- **逐句校对，按稿配音**　在[本地工作台](docs/installation.zh-CN.md#studio)修改译文、试听配音。已有定稿时，也可以将目标语言的 SRT 字幕交给 Seed Audio 直接配音。
+- **单独对口型**　已有配音时，向 [TBDub](docs/dubbing-api.zh-CN.md#mix) 提供带原声的视频和配好的混音即可，无需重新翻译或提供字幕。
+- **单卡低显存部署**　在单张 H200 上翻译 25 秒漫剧，实测显存峰值最低为 [**19.4 GiB**](docs/verification.zh-CN.md#low-vram)。RTX 4090 等 24 GB 显卡可尝试[低显存模式](docs/installation.zh-CN.md#low-vram)。
 
 <a id="pipeline"></a>
 <a id="语言支持"></a>
 
-本地能配[10 种语言](runtime/languages.py)，包括中文、英语、日语和西班牙语。云端 LightDubber 有 [83 个目标语选项](configs/fish_target_languages.json)，Seed Audio 有 30 个语言和地区选项，包含西班牙和墨西哥两种西语。
+### 部署方式与语言支持
 
-**单卡低显存模式。** 我们在一张 H200 上给上面那段 25 秒的漫剧配英语，显存峰值从 79.4 GiB 降到 [**19.4 GiB**](docs/verification.zh-CN.md#low-vram)。用 RTX 4090 这类 24 GB 显卡，可以先试[这个配置](docs/installation.zh-CN.md#low-vram)。我们还没在 4090 上实测。
+LightDubber 支持全本地、混合和全云端三种部署方式。可选语言取决于翻配模型，与口型同步在本地还是云端运行无关。
+
+| 部署方式 | 翻译与配音 | 口型同步 | 目标语言及地区 | 费用 |
+| --- | --- | --- | --- | --- |
+| [全本地](docs/installation.zh-CN.md) | 本地 | 本地 | [10 种语言](runtime/languages.py) | 无 API 费用 |
+| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | 云端 | 本地 | Seed Audio 30 个选项<br>LightDubber [83 个选项](configs/fish_target_languages.json) | 只为翻译配音付费 |
+| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | 本地 | 云端 TBDub | 10 种语言 | 只为口型同步付费 |
+| [全云端](docs/dubbing-api.zh-CN.md#cloud) | 云端 | 云端 TBDub | Seed Audio 30 个选项<br>LightDubber [83 个选项](configs/fish_target_languages.json) | 按平台报价计费 |
+
+全本地部署时，视频留在本机。没有本地 GPU，也可以在 [LightX2V Studio](https://x2v.light-ai.top/) 上传视频，或通过[一次 API 请求](docs/dubbing-api.zh-CN.md#cloud)完成翻译、配音和口型同步。
 
 ## 文档
 
 [安装与排错](docs/installation.zh-CN.md) · [校对台词](docs/installation.zh-CN.md#studio) · [API 命令与询价](docs/dubbing-api.zh-CN.md) · [处理流程](docs/assets/lightdubber-pipeline-v2.png) · [服务与源码](docs/services.zh-CN.md) · [显存和耗时](docs/verification.zh-CN.md)
 
-## 许可与致谢
+<a id="许可与致谢"></a>
 
-请先获得视频、声音及人物使用授权。模型条款分别适用。[InsightFace 公开预训练权重](https://github.com/deepinsight/insightface#license)有非商业研究限制，商业发行前请取得相应许可或替换受限模型。
+## 致谢
 
-感谢 [LightX2V](https://github.com/ModelTC/LightX2V)、[vLLM](https://github.com/vllm-project/vllm)、[LightLLM](https://github.com/ModelTC/LightLLM) 和各上游项目。[模型及代码来源](SOURCES.json) · [第三方许可](licenses/)
+感谢 [LightX2V](https://github.com/ModelTC/LightX2V)、[vLLM](https://github.com/vllm-project/vllm)、[LightLLM](https://github.com/ModelTC/LightLLM) 和 [SOURCES.json](SOURCES.json) 中列出的各上游项目。
+
+## 📄 License
+
+LightDubber 目前尚未指定项目级许可证。第三方代码和模型权重分别适用各自的许可条款，详见[第三方许可与声明](licenses/)。
+
+- **模型权重**　默认安装会下载 [InsightFace 的 `buffalo_l` 权重](https://github.com/deepinsight/insightface/tree/master/model_zoo)，仅限非商业研究使用。商用前请另行取得授权或替换这些权重。
+- **代码再分发**　本仓库引入的 [LoCoNet 版本](licenses/upstream/loconet/LOCAL_CHANGES.md)未附项目级许可证。再分发这部分代码前，请查阅各文件的许可声明，并向原作者确认授权范围。
+
+请确保你有权使用视频素材及其中涉及的人物肖像和声音。

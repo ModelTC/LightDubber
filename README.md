@@ -25,7 +25,7 @@
 
 ## LightDubber
 
-LightDubber is an open-source framework for translating and dubbing video. It’s built for short dramas, animated series and interviews where the camera cuts between speakers, sometimes in the middle of a line.
+LightDubber is a framework for translating and dubbing video. It’s built for short dramas, animated series and interviews where the camera cuts between speakers, sometimes in the middle of a line.
 
 LightDubber separates dialogue from background sound, identifies each speaker and tracks them across shots. It clones each speaker’s voice, fits the translated lines to the original timing and syncs the lips of the person speaking on screen. The original music and ambient sound stay in the mix.
 
@@ -260,13 +260,21 @@ https://github.com/user-attachments/assets/ccce295b-de07-4bab-b673-823b6f928edf
 
 ## Quick start
 
-[Start the local service](docs/installation.md#native), open another terminal in the repository and dub the animated scene into English.
+[Start the local service](docs/installation.md#native) and open the [workbench](http://127.0.0.1:18320/). Upload a video, choose a target language and click **开始翻译** (Start translation).
+
+To use the command line, open a second terminal in the repository root. Both examples below run locally without an API key.
+
+**Dub the animated scene from Mandarin into English**
 
 ```bash
 ./lightdubber translate examples/dialogue.mp4 --to en
 ```
 
-You'll find `examples/dialogue.en.mp4` alongside the transcript, translation and any available SRT subtitles. Run this loop to dub the first scene into Chinese, Japanese and Spanish.
+The English dub is saved as `examples/dialogue.en.mp4`. The transcript, translation and any available SRT subtitles go in the same directory.
+
+**Dub one video into several languages**
+
+This loop dubs the short drama from the first demo into Chinese, Japanese and Spanish.
 
 ```bash
 for lang in zh ja es; do
@@ -274,41 +282,57 @@ for lang in zh ja es; do
 done
 ```
 
-For the other three setups, see the commands for [hosted dubbing or lip sync](docs/dubbing-api.md#hybrid) and [the full cloud workflow](docs/dubbing-api.md#cloud).
+Look in `outputs/` for the three videos ending in `.zh.mp4`, `.ja.mp4` and `.es.mp4`. To dub your own video, change the input path and [language codes](runtime/languages.py).
 
-Or open the [local workbench](http://127.0.0.1:18320/), upload your clip, pick a language and click **开始翻译**.
+**Run just one step in the cloud**
+
+Set your [LightX2V API key](docs/dubbing-api.md#cloud), then add the flags for your preferred setup to either command above. Use `--quote` to check the cost and replace it with `--yes` to submit the job.
+
+- **Dub in the cloud, sync lips locally.** Use `--dub seed --lipsync local` for Seed Audio. For hosted LightDubber, replace `--dub seed` with `--dub lightdubber-api`.
+- **Dub locally, sync lips in the cloud.** Use `--dub local --lipsync api` to send the original video, finished mix and timed dialogue to TBDub.
 
 <a id="usage"></a>
 
 ## Why LightDubber?
 
-**What happens when one character cuts another off?** Listen to the last five seconds of the cloud dub in the animated drama. One classmate trails off at “Oh, so it was for…” The other cuts in with “Do you have nothing better to do?” Seed Audio dubbed both lines without a script edit.
-
-**One cast list for the whole season.** Should 之夏 go by Zhixia or Summer? Give Seed Audio a [glossary](docs/dubbing-api.md#review) and reuse it for every episode. If you already have a final script, send it as an SRT file.
-
-**Already recorded the dub?** Give [TBDub](docs/dubbing-api.md#mix) the original video and your finished mix. It can sync lips without subtitles. When the speaker is off camera, obscured or hard to identify, the picture may stay unchanged.
-
-**Three ways to run LightDubber.**
-
-| Setup | What runs where | Cost |
-| --- | --- | --- |
-| [Local](docs/installation.md) | Your GPU handles every step. The footage stays on your machine. | No API fees |
-| [Hybrid](docs/dubbing-api.md#hybrid) | Use Seed Audio with local lip sync, or dub locally and send the mix to hosted TBDub. | Pay for the hosted step |
-| [Cloud](docs/dubbing-api.md#cloud) | Upload in [Studio](https://x2v.light-ai.top/) or submit a single API job. No GPU required. | Platform pricing |
+- **Keep each character’s voice.** LightDubber identifies each speaker and mixes the new dialogue with the original music and ambience. Seed Audio can also preserve the timing of pauses and interruptions.
+- **Follow the speaker across cuts.** LightDubber syncs the lips of the person speaking on screen. If the speaker is off camera, obscured or hard to identify, it may leave the shot unchanged and replace only the dialogue.
+- **Keep names consistent across episodes.** Give Seed Audio one [glossary](docs/dubbing-api.md#review) for the whole season, including character names, places and terms specific to the series.
+- **Edit the dub line by line.** Revise the translation and preview the voices in the [local editor](docs/installation.md#studio). If you’ve already approved the script, give Seed Audio an SRT file in the target language.
+- **Use a dub you already have.** [TBDub](docs/dubbing-api.md#mix) can sync lips using the original video with its audio intact and your finished mix. You don’t need subtitles or another translation pass.
+- **Run on one GPU.** Peak memory use was as low as [**19.4 GiB**](docs/verification.md#low-vram) when we dubbed the 25-second animated scene on one H200. On a 24 GB card such as the RTX 4090, try [low VRAM mode](docs/installation.md#low-vram).
 
 <a id="pipeline"></a>
 <a id="language-support"></a>
 
-**Which languages?** Dub locally into [10 languages](runtime/languages.py) including English, Chinese, Japanese and Spanish. Hosted LightDubber offers [83 targets](configs/fish_target_languages.json). Seed Audio offers 30 language and region options, including Spanish for Spain and Mexico.
+### Deployment options and languages
 
-**Have a 24 GB GPU?** [Low VRAM mode](docs/installation.md#low-vram) brought peak GPU memory down from 79.4 GiB to **19.4 GiB** on the 25-second animated scene. We [measured this on one H200](docs/verification.md#low-vram). This is the configuration to try on an RTX 4090, which we haven't tested yet.
+You can run dubbing and lip sync on the same machine or split the work between your GPU and the cloud. The dubbing model determines which languages are available.
+
+| Setup | Dubbing | Lip sync | Languages and regional variants | API fees |
+| --- | --- | --- | --- | --- |
+| [Local](docs/installation.md) | Local | Local | [10 languages](runtime/languages.py) | None |
+| [Hybrid](docs/dubbing-api.md#hybrid) | Cloud | Local | Seed Audio (30)<br>[LightDubber (83)](configs/fish_target_languages.json) | Translation and dubbing only |
+| [Hybrid](docs/dubbing-api.md#hybrid) | Local | Cloud (TBDub) | 10 languages | Lip sync only |
+| [Cloud](docs/dubbing-api.md#cloud) | Cloud | Cloud (TBDub) | Seed Audio (30)<br>[LightDubber (83)](configs/fish_target_languages.json) | Platform rates |
+
+With a fully local setup, your footage stays on your machine. Without a GPU, you can upload your video to [LightX2V Studio](https://x2v.light-ai.top/) or submit the entire job in [one API request](docs/dubbing-api.md#cloud).
 
 ## Docs
 
 [Setup and troubleshooting](docs/installation.md) · [Edit dialogue](docs/installation.md#studio) · [API and quotes](docs/dubbing-api.md) · [Pipeline](docs/assets/lightdubber-pipeline-v2.png) · [Services and code](docs/services.md) · [Benchmarks](docs/verification.md)
 
-## Rights and credits
+<a id="rights-and-credits"></a>
 
-Get permission to use the footage, likenesses and voices. Each model has its own terms. [InsightFace pretrained weights](https://github.com/deepinsight/insightface#license) have non-commercial research restrictions. Obtain suitable rights or replace restricted models before commercial distribution.
+## Acknowledgments
 
-Thanks to [LightX2V](https://github.com/ModelTC/LightX2V), [vLLM](https://github.com/vllm-project/vllm), [LightLLM](https://github.com/ModelTC/LightLLM) and the upstream projects in [SOURCES.json](SOURCES.json). [Third-party licenses](licenses/)
+Thanks to [LightX2V](https://github.com/ModelTC/LightX2V), [vLLM](https://github.com/vllm-project/vllm), [LightLLM](https://github.com/ModelTC/LightLLM) and the upstream projects listed in [SOURCES.json](SOURCES.json).
+
+## 📄 License
+
+LightDubber has no project-wide license at this time. Third-party code and model weights have their own terms. See the [licenses and notices](licenses/) for individual components.
+
+- **Model weights.** The default setup downloads [InsightFace’s `buffalo_l` weights](https://github.com/deepinsight/insightface/tree/master/model_zoo), which are available for non-commercial research only. For commercial use, obtain a separate license or replace the weights.
+- **Redistribution.** The [LoCoNet version included here](licenses/upstream/loconet/LOCAL_CHANGES.md) came without a repository-wide license. Check the file notices and confirm redistribution rights with the authors before sharing that code.
+
+Make sure you have permission to use the footage, voices and likenesses in your videos.
