@@ -1,7 +1,7 @@
-<p align="center">
+<p id="lightdubber" align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lightdubber-logo-v3-dark.png" />
-    <img src="docs/assets/lightdubber-logo-v3.png" width="640" alt="LightDubber" />
+    <img src="docs/assets/lightdubber-logo-v3.png" width="480" alt="LightDubber" />
   </picture>
 </p>
 
@@ -21,26 +21,19 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><img src="https://img.shields.io/badge/Python-3.11-234c41?style=flat-square" alt="Python 3.11" /></a>
+  <a href="#pipeline"><img src="https://img.shields.io/badge/Local-10_languages-234c41?style=flat-square" alt="本地 10 种语言" /></a>
   <a href="#pipeline"><img src="https://img.shields.io/badge/Cloud-80%2B_languages-477866?style=flat-square" alt="云端 80 多种语言" /></a>
-  <a href="https://github.com/ModelTC/LightX2V"><img src="https://img.shields.io/badge/Lip--sync-TBDub-234c41?style=flat-square" alt="TBDub 口型同步" /></a>
+  <a href="#performance"><img src="https://img.shields.io/badge/Low_VRAM-19.4_GiB-234c41?style=flat-square" alt="低显存模式下 H200 实测峰值 19.4 GiB" /></a>
 </p>
 
-## LightDubber
-
-LightDubber 是一个端到端视频翻译框架，结合说话人识别、跨镜头人物追踪、人声与背景音分离、音色克隆和口型同步等技术，实现短剧、漫剧、访谈等多人对话、复杂切镜场景下的高质量视频翻译。
-
-在翻译过程中，LightDubber 会保留不同角色的音色、原片的对白节奏、背景音乐和环境声，并为画面中正在说话的角色同步口型。你也可以在本地工作台校对译文、修改配音，或直接导入已有配音进行口型同步。
-
-**全流程支持本地部署，支持 10 种目标语言。** 低显存模式下单卡实测峰值仅 [19.4 GiB](docs/verification.zh-CN.md#low-vram)，无需 API Key，无需支付任何 API 费用。
-
-如果 GPU 资源有限，或希望获得更高质量的翻译效果，也可以按需接入 [LightX2V](https://x2v.light-ai.top/) 的 API。例如，使用 Seed Audio 获得更自然的跨语言配音，或调用云端的 TBDub 完成口型同步。
-
-无需本地部署，也可以直接在 [LightX2V Studio](https://x2v.light-ai.top/) 上体验完整的视频翻译功能。
+LightDubber 将对白与背景音分离，按原片节奏为每个角色配音，再混回配乐和环境声。全程在本地运行时，无需 API Key，也不产生 API 费用。
 
 ## 安装
 
-把这段话发给 Claude Code 或 Codex，让它装好后试译一段漫剧。
+本地部署建议预留 150 GB 磁盘空间。可选 [Linux 原生安装](docs/installation.zh-CN.md#native)或 [Docker 部署](docs/installation.zh-CN.md#local)。
+
+<details>
+<summary>让 Claude Code 或 Codex 安装并试译一段漫剧</summary>
 
 ```text
 帮我安装 https://github.com/ModelTC/LightDubber/tree/codex/local-quickstart
@@ -48,13 +41,13 @@ LightDubber 是一个端到端视频翻译框架，结合说话人识别、跨�
 把 examples/dialogue.mp4 译成英语，检查成片的画面、声音和口型报告，告诉我文件在哪。
 ```
 
-自己装请看 [Linux 安装指南](docs/installation.zh-CN.md#native) 或 [Docker](docs/installation.zh-CN.md#local)。建议预留 150 GB 磁盘。
+</details>
 
 <a id="demo"></a>
 
 ## 示例
 
-打开声音。上面是原片，下面是同一段视频的三个版本。
+打开播放器的声音，对比原声和配音。
 
 ### 剧情短片
 
@@ -64,7 +57,7 @@ LightDubber 是一个端到端视频翻译框架，结合说话人识别、跨�
 <tr>
 <td colspan="3" align="center"><strong>英语原片</strong>
 
-https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
+https://github.com/user-attachments/assets/0083d86f-0615-4fcf-baaa-e340f181e9fc
 
 </td>
 </tr>
@@ -76,17 +69,17 @@ https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
 <tr>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/654457b1-0ff0-434a-a960-0b2dd5a685a7
+https://github.com/user-attachments/assets/99d1f0b6-0633-42ee-9828-88e690603d93
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/e51d0ee0-cf62-4815-938e-96cf9899d7e7
+https://github.com/user-attachments/assets/33379d5f-93bc-4c9e-978d-ffc5d2232dee
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
+https://github.com/user-attachments/assets/b9d27969-1b5d-4fca-b6a7-3b1eacf62051
 
 </td>
 </tr>
@@ -100,7 +93,7 @@ https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 <tr>
 <td colspan="3" align="center"><strong>中文原片</strong>
 
-https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
+https://github.com/user-attachments/assets/c0ab5496-4615-4564-91bf-36863784970b
 
 </td>
 </tr>
@@ -112,17 +105,17 @@ https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
 <tr>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/beb65637-3ba4-4eb7-9850-516bd8a9ea89
+https://github.com/user-attachments/assets/f370d4ea-efcb-415a-8ec8-eb9c708c4e65
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/fbf9323f-c663-4f38-a6d1-9ed7baa5ba35
+https://github.com/user-attachments/assets/7b7e2d20-ba21-419a-8e59-01f436eb6d04
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
+https://github.com/user-attachments/assets/96c9d8a8-2ba1-4e76-a58e-4591c1329ae4
 
 </td>
 </tr>
@@ -133,7 +126,7 @@ https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
 原声、本地初稿、校对版、Seed Audio，每版 5 秒。
 
-https://github.com/user-attachments/assets/f5bc3344-d5bc-4c07-b66a-ca0cc51aed6f
+https://github.com/user-attachments/assets/ecda0ef5-c3ed-4f9b-850c-1255faa4eafa
 
 我们在[本地编辑器](docs/installation.zh-CN.md#studio)里改了两句。上一句说到 “Oh, so it was for…” 就被打断了。下一句「你很闲？」从 “You’re so free” 改成了 “Got nothing better to do?”
 
@@ -141,12 +134,12 @@ https://github.com/user-attachments/assets/f5bc3344-d5bc-4c07-b66a-ca0cc51aed6f
 <tr>
 <td width="50%" valign="top" align="center"><strong>本地初稿</strong>
 
-https://github.com/user-attachments/assets/021f06e2-1962-45e0-b701-f1b7932f0afb
+https://github.com/user-attachments/assets/c8c744d4-6309-4768-a95d-35e06951d5bb
 
 </td>
 <td width="50%" valign="top" align="center"><strong>校对后</strong>
 
-https://github.com/user-attachments/assets/fc11ee50-3f10-49b9-95b6-aaa164e6fb21
+https://github.com/user-attachments/assets/622a5687-2e2d-4476-80eb-ddb4dd8221c2
 
 </td>
 </tr>
@@ -154,9 +147,32 @@ https://github.com/user-attachments/assets/fc11ee50-3f10-49b9-95b6-aaa164e6fb21
 
 <strong>校对录屏</strong>
 
-https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
+https://github.com/user-attachments/assets/54098526-7bec-473c-be10-b04529da2a07
 
 </details>
+
+### 跨境电商口播
+
+第 12 秒，英语配音在 “once you spread it out…” 后停了一秒，正好是主播展示手背上精华液质地的镜头。
+
+<table>
+<tr>
+<th width="50%">中文原片</th>
+<th width="50%">英语配音 · 全本地</th>
+</tr>
+<tr>
+<td valign="top" align="center">
+
+https://github.com/user-attachments/assets/da967065-b313-4394-810a-c00a637837ec
+
+</td>
+<td valign="top" align="center">
+
+https://github.com/user-attachments/assets/39375c15-d246-4ab3-b1b8-3c1d51bfc760
+
+</td>
+</tr>
+</table>
 
 ### 双人访谈
 
@@ -166,7 +182,7 @@ https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
 <tr>
 <td colspan="3" align="center"><strong>中文原片</strong>
 
-https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
+https://github.com/user-attachments/assets/5acfcb7d-564c-473a-862a-356a77b8d7a0
 
 </td>
 </tr>
@@ -178,17 +194,17 @@ https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
 <tr>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
+https://github.com/user-attachments/assets/06482b94-99ce-410f-9efb-3c6b877ab674
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/abc30d2a-a117-4069-8af4-c1fadd20174d
+https://github.com/user-attachments/assets/978a01b9-9411-4268-80be-41c4d3fa4dac
 
 </td>
 <td valign="bottom" align="center">
 
-https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
+https://github.com/user-attachments/assets/7538749f-c6af-4ce7-a64e-53ddfab7419e
 
 </td>
 </tr>
@@ -203,7 +219,7 @@ https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 <td></td>
 <td align="center"><strong>英语原片</strong>
 
-https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
+https://github.com/user-attachments/assets/290246f4-c5bc-4c27-8c6e-f823a9ab8772
 
 </td>
 <td></td>
@@ -216,17 +232,17 @@ https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 <tr>
 <td valign="top" align="center">
 
-https://github.com/user-attachments/assets/8d6241f1-33c8-4452-b8ce-2f2142ab46ae
+https://github.com/user-attachments/assets/385a613a-f89b-48b3-89c3-04e23c75117e
 
 </td>
 <td valign="top" align="center">
 
-https://github.com/user-attachments/assets/52889e26-05a8-4a0f-8e13-2c10779f57d0
+https://github.com/user-attachments/assets/4d31112f-d7fa-4782-940d-8d6709e6efb1
 
 </td>
 <td valign="top" align="center">
 
-https://github.com/user-attachments/assets/221ba0c5-c9b5-4041-a3c0-5cc47a636536
+https://github.com/user-attachments/assets/f1c2f492-832b-43a2-a5a2-7d641a570b76
 
 </td>
 </tr>
@@ -239,12 +255,12 @@ https://github.com/user-attachments/assets/221ba0c5-c9b5-4041-a3c0-5cc47a636536
 <tr>
 <td width="50%" valign="top" align="center"><strong>剧情短片 · 西语混音 + 本地口型</strong>
 
-https://github.com/user-attachments/assets/846de5fd-54b9-4ebb-90d7-62136d5abd70
+https://github.com/user-attachments/assets/1b4403b3-8679-4e14-8fdc-ac22ca7e449e
 
 </td>
 <td width="50%" valign="top" align="center"><strong>漫剧配音 · 本地英配 + 云端口型</strong>
 
-https://github.com/user-attachments/assets/ccce295b-de07-4bab-b673-823b6f928edf
+https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
 
 </td>
 </tr>
@@ -300,7 +316,6 @@ done
 - **整季统一译名**　用 Seed Audio 翻译连续剧时，各集可以共用一份[术语表](docs/dubbing-api.zh-CN.md#review)，统一人名、地名和专有名词的译法。
 - **逐句校对，按稿配音**　在[本地工作台](docs/installation.zh-CN.md#studio)修改译文、试听配音。已有定稿时，也可以将目标语言的 SRT 字幕交给 Seed Audio 直接配音。
 - **单独对口型**　已有配音时，向 [TBDub](docs/dubbing-api.zh-CN.md#mix) 提供带原声的视频和配好的混音即可，无需重新翻译或提供字幕。
-- **单卡低显存部署**　在单张 H200 上翻译 25 秒漫剧，实测显存峰值最低为 [**19.4 GiB**](docs/verification.zh-CN.md#low-vram)。RTX 4090 等 24 GB 显卡可尝试[低显存模式](docs/installation.zh-CN.md#low-vram)。
 
 <a id="pipeline"></a>
 <a id="语言支持"></a>
@@ -317,6 +332,23 @@ LightDubber 支持全本地、混合和全云端三种部署方式。可选语�
 | [全云端](docs/dubbing-api.zh-CN.md#cloud) | 云端 | 云端 TBDub | Seed Audio 30 个选项<br>LightDubber [83 个选项](configs/fish_target_languages.json) | 按平台报价计费 |
 
 全本地部署时，视频留在本机。没有本地 GPU，也可以在 [LightX2V Studio](https://x2v.light-ai.top/) 上传视频，或通过[一次 API 请求](docs/dubbing-api.zh-CN.md#cloud)完成翻译、配音和口型同步。
+
+<a id="performance"></a>
+
+### 本地推理性能
+
+单张 H200，每次运行一个任务。将 [25 秒中文漫剧](examples/dialogue.mp4)译成英语，耗时包含翻译、配音和口型同步。
+
+| 运行模式 | 口型模型精度 | 整卡显存峰值 | 提交到成片 |
+| --- | --- | ---: | ---: |
+| 常规 | BF16 | 79.38 GiB | 186.6 秒 |
+| 低显存 | BF16 | 19.43 GiB | 304.8 秒 |
+| 低显存 | FP8（首次转换） | 19.43 GiB | 362.8 秒 |
+| 低显存 | FP8（复用权重） | **19.40 GiB** | 308.8 秒 |
+
+首次 FP8 测试中，有一句台词过长，额外做了一轮改译和配音。[查看完整测试记录](docs/verification.zh-CN.md#low-vram)
+
+使用 RTX 4090 等 24 GB 显卡，可尝试[低显存模式](docs/installation.zh-CN.md#low-vram)，默认用 FP8 同步口型。
 
 ## 文档
 
