@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/f5bc3344-d5bc-4c07-b66a-ca0cc51aed6f
 
 <table>
 <tr>
-<th width="16%">原片</th>
+<th width="12%">原片</th>
 <td colspan="3" align="center">
 
 https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
@@ -64,7 +64,7 @@ https://github.com/user-attachments/assets/021f06e2-1962-45e0-b701-f1b7932f0afb
 https://github.com/user-attachments/assets/fc11ee50-3f10-49b9-95b6-aaa164e6fb21
 
 </td>
-<td width="28%" valign="top" align="center"><strong>Seed Audio</strong>
+<td width="32%" valign="top" align="center"><strong>Seed Audio</strong>
 
 https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
@@ -128,7 +128,7 @@ https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
 <table>
 <tr>
-<th width="16%">原片</th>
+<th width="12%">原片</th>
 <td colspan="2" align="center">
 
 https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
@@ -137,12 +137,12 @@ https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
 </tr>
 <tr>
 <th>英配</th>
-<td width="42%" valign="top" align="center"><strong>自动翻配</strong>
+<td width="44%" valign="top" align="center"><strong>自动翻配</strong>
 
 https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
 
 </td>
-<td width="42%" valign="top" align="center"><strong>已有配音，只做口型</strong>
+<td width="44%" valign="top" align="center"><strong>已有配音，只做口型</strong>
 
 https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
@@ -155,7 +155,7 @@ https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
 <table>
 <tr>
-<th width="16%">原片</th>
+<th width="12%">原片</th>
 <td colspan="2" align="center">
 
 https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
@@ -164,12 +164,12 @@ https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
 </tr>
 <tr>
 <th>西语配音</th>
-<td width="42%" valign="top" align="center"><strong>本地翻配</strong>
+<td width="44%" valign="top" align="center"><strong>本地翻配</strong>
 
 https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 
 </td>
-<td width="42%" valign="top" align="center"><strong>已有混音，只做口型</strong>
+<td width="44%" valign="top" align="center"><strong>已有混音，只做口型</strong>
 
 https://github.com/user-attachments/assets/846de5fd-54b9-4ebb-90d7-62136d5abd70
 
