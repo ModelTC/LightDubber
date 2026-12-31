@@ -56,26 +56,29 @@ Turn the sound on. Each original is followed by three dubs of the same clip.
 
 <table>
 <tr>
-<th width="12%">Original</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>Original · English</strong>
 
 https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
 
 </td>
 </tr>
 <tr>
-<th>Local</th>
-<td width="29%" valign="top" align="center"><strong>Chinese</strong>
+<th width="33%">Chinese</th>
+<th width="34%">Japanese</th>
+<th width="33%">Spanish</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/654457b1-0ff0-434a-a960-0b2dd5a685a7
 
 </td>
-<td width="30%" valign="top" align="center"><strong>Japanese</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/e51d0ee0-cf62-4815-938e-96cf9899d7e7
 
 </td>
-<td width="29%" valign="top" align="center"><strong>Spanish</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 
@@ -85,30 +88,33 @@ https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 
 ### Animated drama
 
-Zhixia or Summer? Listen at 00:17. We gave Seed Audio a glossary in the middle clip, so you’ll hear Summer. On the right, you’ll hear Zhixia.
+Zhixia or Summer? Listen at 00:17. The hybrid dub uses Seed Audio with a glossary and local lip sync. You’ll hear Summer there and Zhixia in the cloud dub.
 
 <table>
 <tr>
-<th width="12%">Original</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>Original · Mandarin</strong>
 
 https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
 
 </td>
 </tr>
 <tr>
-<th>English</th>
-<td width="25%" valign="top" align="center"><strong>Local</strong>
+<th width="31%">Local</th>
+<th width="35%">Hybrid · Seed Audio</th>
+<th width="34%">Cloud · Seed Audio</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/beb65637-3ba4-4eb7-9850-516bd8a9ea89
 
 </td>
-<td width="32%" valign="top" align="center"><strong>Seed Audio + local lip sync</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/fbf9323f-c663-4f38-a6d1-9ed7baa5ba35
 
 </td>
-<td width="31%" valign="top" align="center"><strong>Cloud · Seed Audio</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
@@ -148,30 +154,33 @@ https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
 
 ### Two-person interview
 
-At 00:21 in the middle version, listen for “I said later. I’d still pick him.”
+Compare the three English versions at 00:21. In the middle clip, listen for “I said later. I’d still pick him.”
 
 <table>
 <tr>
-<th width="12%">Original</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>Original · Mandarin</strong>
 
 https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
 
 </td>
 </tr>
 <tr>
-<th>English</th>
-<td width="27%" valign="top" align="center"><strong>Automatic</strong>
+<th width="31%">Automatic</th>
+<th width="33%">After review</th>
+<th width="36%">Lip sync only</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
 
 </td>
-<td width="27%" valign="top" align="center"><strong>After review</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/abc30d2a-a117-4069-8af4-c1fadd20174d
 
 </td>
-<td width="34%" valign="top" align="center"><strong>Lip sync only</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
@@ -181,13 +190,12 @@ https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
 ### Interview close-up
 
-An hour on the phone and they’re still folding the same towel. Listen for the pause before the punchline.
+An hour on the phone and they’re still folding the same towel. Listen for the pause before the punchline in each local dub.
 
 <table>
 <tr>
-<th width="12%">Original</th>
 <td></td>
-<td align="center">
+<td align="center"><strong>Original · English</strong>
 
 https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 
@@ -195,18 +203,22 @@ https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 <td></td>
 </tr>
 <tr>
-<th>Local</th>
-<td width="29%" valign="top" align="center"><strong>Chinese</strong>
+<th width="33%">Chinese</th>
+<th width="34%">Japanese</th>
+<th width="33%">Spanish</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/8d6241f1-33c8-4452-b8ce-2f2142ab46ae
 
 </td>
-<td width="30%" valign="top" align="center"><strong>Japanese</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/52889e26-05a8-4a0f-8e13-2c10779f57d0
 
 </td>
-<td width="29%" valign="top" align="center"><strong>Spanish</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/221ba0c5-c9b5-4041-a3c0-5cc47a636536
 

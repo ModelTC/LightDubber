@@ -55,26 +55,29 @@ LightDubber 是一个开源视频翻译工具。给它一集中文短剧，选�
 
 <table>
 <tr>
-<th width="12%">原片</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>英语原片</strong>
 
 https://github.com/user-attachments/assets/d04410ef-e258-4b54-98ce-1e9731fadbf1
 
 </td>
 </tr>
 <tr>
-<th>全本地</th>
-<td width="29%" valign="top" align="center"><strong>中文</strong>
+<th width="33%">中文</th>
+<th width="34%">日语</th>
+<th width="33%">西班牙语</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/654457b1-0ff0-434a-a960-0b2dd5a685a7
 
 </td>
-<td width="30%" valign="top" align="center"><strong>日语</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/e51d0ee0-cf62-4815-938e-96cf9899d7e7
 
 </td>
-<td width="29%" valign="top" align="center"><strong>西班牙语</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 
@@ -84,30 +87,33 @@ https://github.com/user-attachments/assets/8eb506ae-ff53-4e9a-8fce-2f2bfe4e11ac
 
 ### 漫剧配音
 
-「之夏」到了英语里，叫 Zhixia 还是 Summer？听第 17 秒。中间一版给 Seed Audio 加了人名表，右边一版没加。
+「之夏」到了英语里，叫 Zhixia 还是 Summer？听第 17 秒。混合版用 Seed Audio 翻配，加了人名表，在本地对口型。全云端版没加人名表。
 
 <table>
 <tr>
-<th width="12%">原片</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>中文原片</strong>
 
 https://github.com/user-attachments/assets/17e71e07-6426-4ad2-b871-9e96d80a347d
 
 </td>
 </tr>
 <tr>
-<th>英配</th>
-<td width="25%" valign="top" align="center"><strong>全本地</strong>
+<th width="31%">全本地</th>
+<th width="35%">混合 · Seed Audio</th>
+<th width="34%">全云端 · Seed Audio</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/beb65637-3ba4-4eb7-9850-516bd8a9ea89
 
 </td>
-<td width="32%" valign="top" align="center"><strong>Seed Audio + 本地口型</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/fbf9323f-c663-4f38-a6d1-9ed7baa5ba35
 
 </td>
-<td width="31%" valign="top" align="center"><strong>全云端 · Seed Audio</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/12e8a7b8-aaf9-4b64-a21d-c78ff0f70ae1
 
@@ -147,30 +153,33 @@ https://github.com/user-attachments/assets/52b78868-9fb2-498f-bad7-a7ee33ea31ae
 
 ### 双人访谈
 
-第 21 秒，「我说晚点儿，又没说换人。」中间这版改成了 “I said later. I’d still pick him.”
+第 21 秒，「我说晚点儿，又没说换人。」中间的英语配音改成了 “I said later. I’d still pick him.”
 
 <table>
 <tr>
-<th width="12%">原片</th>
-<td colspan="3" align="center">
+<td colspan="3" align="center"><strong>中文原片</strong>
 
 https://github.com/user-attachments/assets/edf584a1-b95f-4923-be34-a0541f3c20f9
 
 </td>
 </tr>
 <tr>
-<th>英配</th>
-<td width="27%" valign="top" align="center"><strong>自动翻配</strong>
+<th width="31%">自动翻配</th>
+<th width="33%">人工校对</th>
+<th width="36%">已有英配，只对口型</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/991a29c4-688b-43b5-ad36-50c98116075a
 
 </td>
-<td width="27%" valign="top" align="center"><strong>人工校对</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/abc30d2a-a117-4069-8af4-c1fadd20174d
 
 </td>
-<td width="34%" valign="top" align="center"><strong>已有英配，只对口型</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
@@ -180,13 +189,12 @@ https://github.com/user-attachments/assets/14e38e1a-3804-4a23-b877-4a9ae4263c6d
 
 ### 人物访谈
 
-聊了一个小时，两个人怎么还在叠同一条毛巾？听听她说出「同一条」之前停了多久。
+聊了一个小时，两个人怎么还在叠同一条毛巾？听听三种本地配音在抖包袱前停了多久。
 
 <table>
 <tr>
-<th width="12%">原片</th>
 <td></td>
-<td align="center">
+<td align="center"><strong>英语原片</strong>
 
 https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 
@@ -194,18 +202,22 @@ https://github.com/user-attachments/assets/cd2f6c11-208c-4ce6-b677-92ba3bc9d84e
 <td></td>
 </tr>
 <tr>
-<th>全本地</th>
-<td width="29%" valign="top" align="center"><strong>中文</strong>
+<th width="33%">中文</th>
+<th width="34%">日语</th>
+<th width="33%">西班牙语</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/8d6241f1-33c8-4452-b8ce-2f2142ab46ae
 
 </td>
-<td width="30%" valign="top" align="center"><strong>日语</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/52889e26-05a8-4a0f-8e13-2c10779f57d0
 
 </td>
-<td width="29%" valign="top" align="center"><strong>西班牙语</strong>
+<td valign="bottom" align="center">
 
 https://github.com/user-attachments/assets/221ba0c5-c9b5-4041-a3c0-5cc47a636536
 
