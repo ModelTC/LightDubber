@@ -25,11 +25,17 @@
 
 ## LightDubber
 
-LightDubber is an open-source video dubbing tool. Give it an episode in Mandarin, choose English and get an English dub with lip sync and subtitles.
+LightDubber is an open-source framework for translating and dubbing video. It’s built for short dramas, animated series and interviews where the camera cuts between speakers, sometimes in the middle of a line.
 
-In a two-person scene, the camera often cuts to the listener halfway through a line. LightDubber follows the speaker across the cut, dubs each character in their own voice and syncs the lips of the person speaking on screen. It mixes the dialogue back into the original music and background sound.
+LightDubber separates dialogue from background sound, identifies each speaker and tracks them across shots. It clones each speaker’s voice, fits the translated lines to the original timing and syncs the lips of the person speaking on screen. The original music and ambient sound stay in the mix.
 
-Run the whole episode on your GPU without an API key. You can also use Seed Audio for translation and dubbing and keep lip sync local. No GPU? [Try it in your browser](https://x2v.light-ai.top/).
+You can revise the translation and adjust the dub in the local editor. If you already have a dubbed audio track, import it and run lip sync on its own.
+
+**You can dub videos into 10 languages entirely on your own GPU.** No API key or fees are required. In our [low VRAM test](docs/verification.md#low-vram), memory use peaked at 19.4 GiB on a single H200.
+
+If GPU memory is tight or you want a more natural delivery, you can use the [LightX2V API](https://x2v.light-ai.top/) for just one step. Use Seed Audio to translate and dub the dialogue, or run TBDub in the cloud for lip sync.
+
+You can also dub a video from start to finish in [LightX2V Studio](https://x2v.light-ai.top/) without installing anything.
 
 ## Install
 
