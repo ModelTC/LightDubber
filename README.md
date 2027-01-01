@@ -171,17 +171,27 @@ https://github.com/user-attachments/assets/39375c15-d246-4ab3-b1b8-3c1d51bfc760
 
 <a id="workbench"></a>
 
-## Review the dub in the workbench
+## Local workbench
 
-In this recording, an earlier version translated “你很闲？” as “You're so free.” In the scene, one classmate cuts the other off. We let the first line trail off at “Oh, so it was for...” and changed the reply to “Got nothing better to do?”
+### Manage translation projects
+
+- **Translate a video.** Upload a clip and choose a target language to get a dubbed video and subtitles.
+- **Choose where each step runs.** Run dubbing and lip sync locally or use the cloud API for either step.
+- **Manage projects.** Track progress, preview finished videos and download subtitles. You can also import CLI jobs and free up disk space.
+
+[![Switching between recent projects, downloading English subtitles for Strawberry Cake and checking disk usage](docs/assets/workbench-projects.webp)](docs/workbench.md#projects)
+
+### Review the translation
+
+- **Edit line by line.** Revise the translation alongside the original dialogue as you watch the scene.
+- **Compare takes.** Select a line on the timeline and listen to the original and the dub to check tone and timing.
+- **Redub only your edits.** With local dubbing, you can redo a single line or update all your edits at once.
+
+In *Strawberry Cake*, one classmate cuts the other off with “你很闲？” The first draft read “You're so free.” Watch us change it to “Got nothing better to do?” and play back the new take.
 
 [![Editing the last two lines and redubbing them together in the workbench](docs/assets/workbench.webp)](docs/demos/workbench.mp4?raw=true)
 
-[Watch the 29-second walkthrough with sound](docs/demos/workbench.mp4?raw=true) · [Step-by-step guide](docs/workbench.md)
-
-- **Compare takes.** Pick a line on the timeline, then play the original and the dub in turn.
-- **Redub your edits.** Local dubbing updates just the lines you changed. You can also go straight to rendering and let the workbench update them for you.
-- **Export the video.** Once the dialogue sounds right, sync the lips and download the video and subtitles.
+[Watch the 29-second editing demo with sound](docs/demos/workbench.mp4?raw=true) · [Workbench guide](docs/workbench.md)
 
 <a id="quick-start"></a>
 

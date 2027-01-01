@@ -1,14 +1,26 @@
-# Dub a video in the workbench
+# Local workbench
 
 [Home](../README.md) · [简体中文](workbench.zh-CN.md) · [Installation](installation.md) · [Watch the 29-second walkthrough with sound](demos/workbench.mp4?raw=true)
 
-Try the built-in *Strawberry Cake* clip. We’ll dub it from Mandarin into English and rewrite the last two lines. The recording uses local models for both dubbing and lip sync, with processing time cut out.
+<a id="projects"></a>
+
+## Manage translation projects
+
+Open the [workbench](http://127.0.0.1:18320/) and look under **最近项目** (Recent projects) in the sidebar. You can check progress or find a finished dub by its thumbnail and target language. Open a project to switch between **原片** (Original) and **译制版** (Dub), then click **下载** (Download) to save the video, audio or subtitles.
+
+![Switching from an interview to Strawberry Cake, downloading English subtitles and checking disk usage](assets/workbench-projects.webp)
+
+Use **项目管理** (Manage projects) in the lower left to [import CLI jobs](#import) or [free up disk space](#storage). If your project has a **校对译文** (Review translation) button, click it and skip to [step 2](#review).
+
+## Dub and review *Strawberry Cake*
+
+We’ll dub this sample from Mandarin into English and revise the last two lines. The recording uses local models for dubbing and lip sync, with processing time cut out.
 
 <a id="start"></a>
 
-## 1. Pick a clip and a language
+### 1. Pick a clip and a language
 
-Start the service and open the [workbench](http://127.0.0.1:18320/). Select **漫剧配音** in the sidebar, or drag your own video into the upload area.
+Select **漫剧配音** in the sidebar, or drag your own video into the upload area.
 
 Choose English (英语) under **翻译为** and leave **配音并同步口型** (Dub and sync lips) selected. Click **先校对译文** (Review first) to hear the dub before rendering. For a finished video in one pass, click **直接翻译** (Translate).
 
@@ -18,7 +30,7 @@ If the workbench detects that the original is already in English, pick a differe
 
 <a id="review"></a>
 
-## 2. Compare the dialogue and edit the script
+### 2. Compare the dialogue and edit the script
 
 Click line 7 on the timeline. Use the play buttons to hear the original on the left and the dub on the right. The speaker gets cut off mid-sentence. In the recording, we used an earlier build and removed the extra “you” from the draft, then turned the reply into a question. If your version already captures the interruption, you can leave the line as it is.
 
@@ -31,7 +43,7 @@ Click the English text to edit it. After you change both lines, **更新配音 (
 
 ![Two edits awaiting new audio, with a single button to redub both lines](assets/workbench-review.png)
 
-## 3. Listen to the revised dub
+### 3. Listen to the revised dub
 
 Click **更新配音 (2)**. The workbench keeps the first six takes and redubs the last two. Switch to **配音预览** (Dub preview) and play from line 7 to hear how the reply lands. The preview pairs the new audio with the original picture.
 
@@ -42,7 +54,7 @@ Click **更新配音 (2)**. The workbench keeps the first six takes and redubs t
 
 <a id="export"></a>
 
-## 4. Download the video and subtitles
+### 4. Download the video and subtitles
 
 Click **生成成片** (Render). Once the video is ready, open **校对译文** (Review) and switch to **成片** (Final video) to check lip sync. Open **下载** (Download) at the top right for the dubbed video (MP4), audio mix (WAV) and separate source and translated subtitles (SRT).
 
@@ -79,6 +91,8 @@ Open **项目管理** (Manage projects) in the lower left. Paste the code under 
 For older projects without an import code, choose **上传成片** (Upload finished video). This gives you playback and downloads only.
 
 The CLI looks up a private receipt under the original OS account. If you set `XDG_STATE_HOME`, keep that setting. Once you transfer a project, its filename alone won't restore access in a different browser or after clearing the session.
+
+<a id="storage"></a>
 
 ## Resume jobs and free up space
 

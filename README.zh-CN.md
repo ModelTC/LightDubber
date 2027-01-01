@@ -170,17 +170,27 @@ https://github.com/user-attachments/assets/39375c15-d246-4ab3-b1b8-3c1d51bfc760
 
 <a id="workbench"></a>
 
-## 在工作台校对配音
+## 本地工作台
 
-「你很闲？」在这段漫剧里是句反问。早期版本直译成了 “You're so free.”。录屏里，我们把它改成 “Got nothing better to do?”，上一句停在 “Oh, so it was for...”，保留原片里被打断的节奏。
+### 翻译项目管理
+
+- **多语言翻译**　上传视频，选择目标语言，生成配音视频和字幕。
+- **灵活配置**　翻配和口型同步可以分别使用本地模型或云端 API。
+- **项目管理**　查看翻译进度、预览成片、下载字幕。也可以导入命令行项目，清理本地文件。
+
+[![从最近项目切换到《草莓蛋糕》，下载英文字幕，查看各项目占用的磁盘空间](docs/assets/workbench-projects.webp)](docs/workbench.zh-CN.md#projects)
+
+### 译文校对
+
+- **逐句校对**　对照原文和视频画面，直接修改译文。
+- **配音试听**　点时间轴定位台词，分别听原声和配音，检查语气和节奏。
+- **增量重配**　本地翻配只更新改过的台词。可以单独重配一句，也可以改完多句后一起更新。
+
+《草莓蛋糕》里的「你很闲？」是句反问。我们把直译的 “You're so free.” 改成 “Got nothing better to do?”，重新配音后，连着上一句一起试听。
 
 [![在工作台修改最后两句译文，一次更新配音](docs/assets/workbench.webp)](docs/demos/workbench.mp4?raw=true)
 
-[看 29 秒有声实录](docs/demos/workbench.mp4?raw=true) · [工作台图解](docs/workbench.zh-CN.md)
-
-- **对照试听**　点时间轴定位台词，分别听原声和配音。
-- **批量重配**　本地翻配只更新改过的句子。直接生成成片时，工作台也会自动补配。
-- **导出成片**　确认对白后同步口型，下载视频和字幕。
+[看 29 秒校对实录（有声）](docs/demos/workbench.mp4?raw=true) · [工作台指南](docs/workbench.zh-CN.md)
 
 <a id="quick-start"></a>
 
