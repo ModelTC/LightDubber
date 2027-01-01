@@ -9,7 +9,8 @@ PROFILE_LABEL = "视频翻译"
 
 
 def model_list(config):
-    translation = {"lightllm": "LightLLM", "vllm": "vLLM", "openai_compatible": "API"}[config["translation_backend"]]
+    translation = {"lightllm": "LightLLM", "vllm": "vLLM", "openai_compatible": "API",
+                   "adapter": "Adapter"}[config["translation_backend"]]
     tts = {"qwen3tts": "Qwen3-TTS 1.7B Base", "lightx2v": "Fish Audio S2 Pro · LightX2V API",
            "openai_compatible": f"{config['tts_model']} · API"}[config["tts_backend"]]
     return [{"stage": stage, "name": name} for stage, name in (
@@ -51,6 +52,8 @@ def service_profile(config):
 
 
 def job_models(state, active_profile, output_mode="dubbing"):
+    if output_mode == "lipsync":
+        return [{"stage": "人脸跟踪", "name": "S3FD"}, {"stage": "口型", "name": "TBDub Student · LightX2V"}]
     config = state.get("request", {}).get("config")
     models = model_list(config) if config else active_profile["models"]
     if output_mode == "subtitles":  # Historical jobs ran only the recognition and translation stages.

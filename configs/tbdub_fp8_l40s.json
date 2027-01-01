@@ -43,10 +43,10 @@
   "layer_norm_type": "torch",
   "feature_caching": "NoCaching",
   "use_compile": true,
-  "replace_border_latents": true,
+  "replace_border_latents": false,
   "border_width": 1,
   "color_correction": true,
-  "tbdub_gpu_color": true,
+  "tbdub_gpu_color": false,
   "save_lossless": true,
   "request_defaults": {
     "size": [
@@ -55,8 +55,8 @@
     ]
   },
   "dit_quantized": true,
-  "dit_quant_scheme": "fp8-sgl",
-  "tbdub_projection_scheme": "fp8-sgl",
+  "dit_quant_scheme": "fp8-triton",
+  "tbdub_projection_scheme": "fp8-triton",
   "hubert_fp8": true,
   "vae_use_compile": true,
   "warmup": true

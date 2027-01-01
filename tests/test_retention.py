@@ -14,7 +14,7 @@ from runtime.config import DEFAULT_CONFIG
 from runtime.pipeline import Pipeline
 from runtime.utils import write_json
 from web.server import create_app
-from web.store import Settings
+from web.store import Settings, Store
 
 
 class RetentionTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class RetentionTests(unittest.TestCase):
         self.original = self.root / "case.mov"
         self.original.write_bytes(b"original-user-video")
 
-    def submit(self):
+    def submit(self, *, external_request=None):
         upload = self.client.post("/api/uploads", json={"filename": self.original.name,
                                                         "size": self.original.stat().st_size})
         self.assertEqual(upload.status_code, 201, upload.text)
@@ -44,9 +44,68 @@ class RetentionTests(unittest.TestCase):
                                headers={"Upload-Offset": "0"})
         self.assertEqual(body.status_code, 200, body.text)
         with patch("web.server.probe_video", return_value=3.5):
-            response = self.client.post("/api/jobs", json={"upload_id": upload_id, "target_language": "en"})
+            job = {"upload_id": upload_id, "target_language": "en"}
+            if external_request:
+                job.update(dubbing_input="speech", request_id=external_request)
+            response = self.client.post("/api/jobs", json=job)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
+
+    def test_restart_retains_only_active_dubbing_inputs(self):
+        def prepare(config, body, headers, source, inputs):
+            (inputs / "fixture").write_text("active")
+        with patch("web.server.load_config", return_value={"tts_backend": "lightx2v", "dubbing_adapter": "fixture"}), \
+                patch("web.server.import_module", return_value=SimpleNamespace(prepare=prepare)), \
+                patch("web.server.service_profile", return_value={"id": "modern", "models": [], "available": True}):
+            app = create_app(self.settings, start_worker=False)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.client.headers["X-CSRF-Token"] = self.client.get("/api/bootstrap").json()["csrf_token"]
+        for terminal in ("succeeded", "failed", "canceled"):
+            with self.subTest(terminal=terminal):
+                job_id = self.submit(external_request=terminal)
+                marker = self.store.output(job_id).parent / "dubbing-input" / "fixture"
+                recovered = Store(self.settings)
+                recovered.recover_cleanup()
+                self.assertEqual(marker.read_text(), "active")
+                with recovered.connection(write=True) as db:
+                    # Retained jobs keep their diagnostics across restart.
+                    db.execute("UPDATE jobs SET status=?,delivery=NULL WHERE id=?", (terminal, job_id))
+                for _ in range(2):
+                    recovered.recover_cleanup()
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(recovered.job(job_id)["status"], terminal)
+
+    def test_lipsync_owns_both_uploads_and_delivers_only_media(self):
+        def upload(name):
+            response = self.client.post("/api/uploads", json={"filename": name, "size": 3})
+            ident = response.json()["upload_id"]
+            self.client.put(f"/api/uploads/{ident}", headers={"Upload-Offset": "0"}, content=b"abc").raise_for_status()
+            return ident
+
+        video, audio = upload("silent.mp4"), upload("drive.wav")
+        body = {"output_mode": "lipsync", "upload_id": video, "audio_upload_id": audio}
+        with TestClient(self.app) as stranger:
+            stranger.headers["X-CSRF-Token"] = stranger.get("/api/bootstrap").json()["csrf_token"]
+            self.assertEqual(stranger.post("/api/jobs", json=body).status_code, 404)
+        with patch("web.server.probe_video", side_effect=[5., 2.]):
+            response = self.client.post("/api/jobs", json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.json()["duration"], 2.0)
+            self.assertEqual(self.client.post("/api/jobs", json=body).status_code, 409)
+        job_id = response.json()["id"]
+        row = self.worker.claim(0)
+        out = self.store.output(job_id)
+        out.mkdir(parents=True)
+        (out / "final.mp4").write_bytes(b"result")
+        write_json(out / "report.json", {"status": "complete", "video_mode": "audio_only"})
+        process = self.process(row)
+        self.worker.run_one(row, 0, process)
+        self.assertEqual(json.loads(process.stdin.getvalue())["target_audio"], str(self.store.upload_path(audio)))
+        result = self.client.get(f"/api/jobs/{job_id}").json()
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(set(result["files"]), {"source", "final.mp4"})
+        self.assertFalse(self.store.upload_path(audio).exists())
 
     def process(self, row, ok=True):
         return SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(json.dumps(
@@ -228,3 +287,30 @@ class RetentionTests(unittest.TestCase):
         pipeline = Pipeline(args, execute=execute)
         self.assertEqual(pipeline.analyze(), {"analysis": "done"})
         self.assertEqual(len(calls), 5)
+
+    def test_resume_after_translation_and_failed_lipsync(self):
+        job_id = self.submit()
+        root = self.store.output(job_id).parent
+        root.mkdir(exist_ok=True)
+        (root / "translate-only").touch()
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE jobs SET status='translated', dubbing_input='speech' WHERE id=?", (job_id,))
+        path = f"/api/jobs/{job_id}/continue"
+        with TestClient(self.app) as other:
+            other.headers["X-CSRF-Token"] = other.get("/api/bootstrap").json()["csrf_token"]
+            self.assertEqual(other.post(path).status_code, 404)
+        for _ in range(2):
+            self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertTrue((root / "finish-only").exists())
+        (root / ".cancel").touch()
+        self.worker.cancel(job_id, self.store.job(job_id)["owner"])
+        self.store.recover_cleanup()
+        self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertFalse((root / ".cancel").exists())
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (job_id,))
+        self.store.release_files(job_id)
+        self.store.recover_cleanup()
+        self.assertEqual(self.client.post(path).json()["status"], "queued")
+        self.assertEqual(self.worker.claim(0)["id"], job_id)
+        self.assertIsNone(self.worker.claim(0))

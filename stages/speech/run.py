@@ -8,22 +8,27 @@ import json
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 from runtime.utils import file_signature as signature, write_json
-from runtime.clients import Translator
+from runtime.clients import create_translator
 from runtime.execution import call_function
 
+from stages.speakers.bind import words_text
 from stages.speech.clause_timing import align_clauses, natural_pause_limit, source_clause_anchors, trim_unanchored_pauses
 from stages.speech.model import create_speech_model, qwen_resume_request, synthesis_metadata_path
+from stages.speech.subtitles import align_target_subtitles
 from stages.speech.source_timing import MAX_VOICE_REFERENCE_SECONDS, refine_source_intervals
-from stages.speech.review import review_translations
+from stages.speech.review import editable_translation, interrupted_turns, review_translations
+from stages.speech.scene import analyze_scene
 from stages.speech.timing import (MAX_TEMPO, NATURAL_DURATION_TOLERANCE, TIMING_POLICY, SourcePauses,
-                                  available_seconds, natural_duration_bounds, placement, spoken_seconds)
+                                  available_seconds, natural_duration_bounds, placement, spoken_seconds, text_units)
 from stages.speech.translation import (
     anchored_source_clauses,
+    duration_shortening_budget,
     retry_translation_prompt,
     timed_translated_text,
     timed_translation_prompt,
@@ -55,6 +60,7 @@ class SpeechRequest:
     translation_api_key_env: str = "LIGHTDUBBER_LLM_API_KEY"
     translation_options: dict = field(default_factory=dict)
     tts_backend: str = "qwen3tts"
+    dubbing_adapter: str = ""
     tts_url: str = ""
     tts_api_key_env: str = "LIGHTDUBBER_TTS_API_KEY"
     tts_voice: str = "alloy"
@@ -202,6 +208,42 @@ def _voice_reference_aliases(records, speaker_bindings):
     return aliases
 
 
+def _clip_voice_reference(record, *, cloud_clone, target_seconds):
+    start = record["start"]
+    limit = start + MAX_VOICE_REFERENCE_SECONDS
+    if record["end"] <= limit:
+        return record
+    if not cloud_clone:
+        return {**record, "end": limit}
+
+    # A length-limited reference needs a transcript of exactly the retained audio.
+    words = record.get("words") or []
+    if not words or record.get("untimed_words"):
+        return None
+    if any(word.get("start") is None or word.get("end") is None
+           or not start <= word["start"] < word["end"] <= record["end"]
+           or word.get("alignment_method") == "diarization_estimate" for word in words):
+        return None
+    if any(left["start"] > right["start"] or left["end"] > right["end"]
+           for left, right in zip(words, words[1:])):
+        return None
+
+    transcript = record["text"].strip()
+    preserves_spacing = "".join(word["text"] for word in words).strip() == transcript
+    if not preserves_spacing and words_text(words) != transcript:
+        return None
+
+    for index in range(len(words) - 1, -1, -1):
+        end = words[index]["end"]
+        if end < start + target_seconds:
+            break
+        if end <= limit and (index + 1 == len(words) or end <= words[index + 1]["start"]):
+            retained = words[:index + 1]
+            text = "".join(word["text"] for word in retained).strip() if preserves_spacing else words_text(retained)
+            return {**record, "end": end, "text": text}
+    return None
+
+
 def voice_references(records, waveform, rate, output, speaker_bindings=None, *, cloud_clone=False):
     references = {}
     target_seconds = 5 if cloud_clone else 3
@@ -245,9 +287,10 @@ def voice_references(records, waveform, rate, output, speaker_bindings=None, *, 
                       and not any(other["speaker_id"] != speaker and
                                   min(record["end"], other["end"]) > max(record["start"], other["start"])
                                   for other in records)]
-        candidates = [{**record, "end": min(record["end"], record["start"] + MAX_VOICE_REFERENCE_SECONDS),
-                       "reference_clipped": record["end"] - record["start"] > MAX_VOICE_REFERENCE_SECONDS}
+        candidates = [_clip_voice_reference(record, cloud_clone=cloud_clone, target_seconds=target_seconds)
                       for record in candidates]
+        if cloud_clone:
+            candidates = [record for record in candidates if record is not None and record["text"].strip()]
         language = None
         if cloud_clone and candidates:
             language_seconds = {}
@@ -278,9 +321,6 @@ def voice_references(records, waveform, rate, output, speaker_bindings=None, *, 
         path = output / f"voice_{number:02d}.wav"
         write_voice_reference(path, audio, rate)
         text = " ".join(record["text"] for record in selected)
-        if cloud_clone and any(record["reference_clipped"] for record in selected):
-            # Let Studio transcribe references cut short by the duration limit.
-            text = ""
         references[speaker] = {"path": str(path), "text": text, "duration": len(audio) / rate,
                                "source_intervals": [{"id": record["id"], "start": record["start"], "end": record["end"]}
                                                     for record in selected],
@@ -342,12 +382,11 @@ def parse_translation(record, response, output):
         raise
 
 
-def translate_one(record, *, conversation, config, output):
-    translator = Translator(config.translation_url, config.translation_model,
-                            config.translation_api_key_env, config.translation_backend, config.translation_options)
+def translate_one(record, *, conversation, config, output, scene=None):
+    translator = create_translator(config)
     try:
         language = record.get("source_language") or config.source_language
-        prompt = timed_translation_prompt(record, conversation, language, config.target_language)
+        prompt = timed_translation_prompt(record, conversation, language, config.target_language, scene)
         response = ask_translator(translator, prompt, output, translation_system_prompt(config.target_language, record))
         text, clauses = parse_translation(record, response, output)
         item = {**record, "target_text": text, "raw_model_text": response,
@@ -375,8 +414,9 @@ def parallel_translation(function, records, output, workers=4):
             record_timing(output, "translation_wall", time.perf_counter() - started, len(records))
 
 
-def translate(records, conversation, config, output):
-    return parallel_translation(partial(translate_one, conversation=conversation, config=config, output=output), records, output)
+def translate(records, conversation, config, output, scene=None):
+    function = partial(translate_one, conversation=conversation, config=config, output=output, scene=scene)
+    return parallel_translation(function, records, output)
 
 
 
@@ -639,17 +679,23 @@ def duration_distance(record):
     return max(lower - seconds, seconds - upper, 0.)
 
 
-def retry_translation_one(row, *, attempts, conversation, config, output, version):
+def retry_translation_one(row, *, attempts, conversation, config, output, version, scene=None):
     checkpoint = output / "items" / f"{row['id']}.json"
     if checkpoint.is_file():
         return json.loads(checkpoint.read_text())
-    translator = Translator(config.translation_url, config.translation_model,
-                            config.translation_api_key_env, config.translation_backend, config.translation_options)
+    translator = create_translator(config)
     try:
         language = row.get("source_language") or config.source_language
-        prompt = retry_translation_prompt(row, conversation, language, config.target_language, attempts[row["id"]])
+        prompt = retry_translation_prompt(row, conversation, language, config.target_language, attempts[row["id"]], scene)
         response = ask_translator(translator, prompt, output, translation_system_prompt(config.target_language, row))
         text, clauses = parse_translation(row, response, output)
+        budget = duration_shortening_budget(row, attempts[row["id"]], config.target_language)
+        if budget is not None:
+            # A word count is only a proxy. Measure a shorter candidate just over the estimate.
+            previous = text_units(row["target_text"], config.target_language)
+            if text_units(text, config.target_language) > min(budget + 1, max(1, previous - 1)):
+                save_record(output, row)
+                return row
         history = [*row["translation_history"], {"round": version - 1, "source_text": row["text"],
                     "text": text, "review": "duration_rewrite", "available_seconds": available_seconds(row)}]
         proposal = {**row, "target_text": text, "raw_model_text": response, "translation_history": history,
@@ -663,18 +709,19 @@ def retry_translation_one(row, *, attempts, conversation, config, output, versio
         translator.close()
 
 
-def retry_translations(records, attempts, conversation, config, output, version):
+def retry_translations(records, attempts, conversation, config, output, version, scene=None):
     function = partial(retry_translation_one, attempts=attempts, conversation=conversation,
-                       config=config, output=output, version=version)
+                       config=config, output=output, version=version, scene=scene)
     return parallel_translation(function, records, output)
 
 
 def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER_VERSION,
-                 translation_versions=TRANSLATION_VERSIONS, voice_clone_cache_dir=None):
+                 translation_versions=TRANSLATION_VERSIONS, voice_clone_cache_dir=None, scene=None):
     """Measure bounded takes; reviewed text uses one version without further rewriting."""
     pending = [row for row in records if row["status"] != "preserve_original" and not row.get("duration_fit_complete")]
     voice_clone_cache_dir = voice_clone_cache_dir or output / "voice_clones"
     best, finished, locked = {}, {}, []
+    cutoffs = set(interrupted_turns(records, scene))
     attempts = {row["id"]: [] for row in pending}
     for version in range(1, translation_versions + 1):
         if not pending:
@@ -686,10 +733,26 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
             pending = [row for row in pending if not row.get("manual_translation")]
             if not pending:
                 break
-            pending = retry_translations(pending, attempts, records, config, version_output, version)
+            pending = retry_translations(pending, attempts, records, config, version_output, version, scene=scene)
+        current, rewrite = [], []
         for row in pending:
-            attempts[row["id"]].append({"version": version, "text": row["target_text"], "takes_seconds": []})
-        current = pending
+            text = " ".join(unicodedata.normalize("NFC", row["target_text"]).split())
+            previous = next((item for item in attempts[row["id"]]
+                             if item["takes_seconds"] and
+                             " ".join(unicodedata.normalize("NFC", item["text"]).split()) == text), None)
+            attempt = {"version": version, "text": row["target_text"], "takes_seconds": []}
+            attempts[row["id"]].append(attempt)
+            if previous is not None:
+                attempt.update(reused_version=previous["version"], takes_seconds=list(previous["takes_seconds"]))
+                # Use the remaining rewrite round only for a reply that would sound rushed.
+                if (version < translation_versions and available_seconds(row) <= 2
+                        and required_tempo(best[row["id"]]) > MAX_TEMPO
+                        and text_units(text, config.target_language) > 2):
+                    rewrite.append(row)
+                else:
+                    locked.append(row)
+            else:
+                current.append(row)
         for take in range(1, tts_takes + 1):
             if not current:
                 break
@@ -699,6 +762,7 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
             measured = synthesize(candidates, references, config, take_output, attempt=version - 1,
                                   voice_clone_cache_dir=voice_clone_cache_dir)
             accepted = set()
+            shorten = set()
             for row in measured:
                 key = row["id"]
                 attempt = attempts[key][-1]
@@ -710,15 +774,20 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
                 distance = duration_distance(row)
                 if key not in best or distance < duration_distance(best[key]):
                     best[key] = {**row, "selected_version": version, "selected_take": take}
-                if distance <= 1 / 48000 and (row["tts_duration"] <= available_seconds(row)
-                                             or align_record(row, output, allow_failure=True,
-                                                             trim_synthetic_tail=True) is not None):
+                # For an interruption, measure the take before rewriting either speaker's line.
+                if (distance <= 1 / 48000 or key in cutoffs) and (
+                        row["tts_duration"] <= available_seconds(row)
+                        or align_record(row, output, allow_failure=True, trim_synthetic_tail=True) is not None):
                     finished[key] = {**row, "selected_version": version, "selected_take": take,
                                      "duration_attempts": attempts[key], "duration_fit_complete": True}
                     save_record(output, finished[key])
                     accepted.add(key)
-            current = [row for row in current if row["id"] not in accepted]
-        pending = current
+                elif (spoken_seconds(row) > natural_duration_bounds(row)[1]
+                      and version < translation_versions and not row.get("manual_translation")):
+                    rewrite.append(row)
+                    shorten.add(key)
+            current = [row for row in current if row["id"] not in accepted | shorten]
+        pending = [*current, *rewrite]
     exhausted = [row["id"] for row in [*pending, *locked] if row["id"] not in best]
     if exhausted:
         write_json(output / "tts_generation_error.json", {"utterances": exhausted, "duration_attempts": attempts})
@@ -749,8 +818,8 @@ def restore_fitted_audio(records, references, config, output, *, voice_clone_cac
     return restored
 
 
-def review_fitted_dialogue(records, references, plan, config, output):
-    reviewed, summary = review_translations(records, plan, config, output)
+def review_fitted_dialogue(records, references, plan, config, output, scene=None):
+    reviewed, summary = review_translations(records, plan, config, output, scene)
     changed = {item["id"] for item in summary["changes"] if item["before"] != item["after"]}
     directory = output / "translation_review"
     pending = []
@@ -842,7 +911,8 @@ def assemble(records, references, plan, config, output):
     utterances, failures = [], []
     aligner = None
     model_path = getattr(config, "alignment_model", "")
-    if model_path and any(row.get("clause_anchors") for row in records):
+    from runtime.languages import SOURCE_LANGUAGES
+    if model_path and config.target_language in SOURCE_LANGUAGES:
         import torch
         from stages.recognition.model import QwenForcedAligner
 
@@ -863,6 +933,9 @@ def assemble(records, references, plan, config, output):
                 tracks[record["speaker_id"]][first:last] += aligned
                 save_record(output, {**record, "status": "translated"})
             utterances.append(row)
+        # Clause placement and tempo changes are complete: subtitle timestamps
+        # must refer to these final WAVs, not the original or pre-retiming audio.
+        align_target_subtitles(utterances, aligner, config.target_language)
     finally:
         if aligner is not None:
             aligner.close()
@@ -967,11 +1040,13 @@ def run_speech(config):
         "source_timing": signature(Path(__file__).with_name("source_timing.py")),
         "dialogue_review": signature(Path(__file__).with_name("review.py")),
         "clause_timing": signature(Path(__file__).with_name("clause_timing.py")),
+        "subtitle_alignment": signature(Path(__file__).with_name("subtitles.py")),
         "alignment_model": config.alignment_model,
     }
     request["backends"].update(
         translation_versions=TRANSLATION_VERSIONS, tts_takes_per_version=TTS_TAKES_PER_VERSION,
         time_compression_policy=TIMING_POLICY, preferred_max_tempo=MAX_TEMPO, audio_policy="complete_dialogue",
+        scene=signature(Path(__file__).with_name("scene.py")), dubbing_adapter=config.dubbing_adapter,
         translation_prompts=signature(Path(__file__).with_name("translation.py")),
     )
     request_path = output / "request.json"
@@ -1020,18 +1095,21 @@ def run_speech(config):
     if review_input.exists():
         # The review always replays against its original fitted script, even if
         # assembly saved some corrected rows before an interruption.
-        records = json.loads(review_input.read_text())["records"]
+        saved = json.loads(review_input.read_text())
+        records = saved["records"]
+        scene = saved["dialogue"].get("context_notes", {})
     else:
+        scene = analyze_scene(records, config, output) if any(map(editable_translation, records)) else {}
         pending = [record for record in records if record["status"] != "preserve_original"
                    and not record.get("translation_ready")]
         if pending:
-            translated = {record["id"]: record for record in translate(pending, records, config, output=output)}
+            translated = {record["id"]: record for record in translate(pending, records, config, output, scene)}
             records = [translated.get(record["id"], record) for record in records]
     records = restore_fitted_audio(records, references, config, output)
-    records = fit_dialogue(records, references, config, output)
+    records = fit_dialogue(records, references, config, output, scene=scene)
     for record in records:
         save_record(output, record)
-    records, review_summary = review_fitted_dialogue(records, references, plan, config, output)
+    records, review_summary = review_fitted_dialogue(records, references, plan, config, output, scene)
     assembly_request = output / "assembly_request.json"
     write_json(assembly_request, {"records": records, "references": references, "plan": plan,
                                   "config": asdict(config), "output": str(output)})
@@ -1055,14 +1133,14 @@ def run_stage(*, plan, speech_source, output_dir, source_language, target_langua
               duration_mode="fixed", translation_backend="lightllm",
               translation_api_key_env="LIGHTDUBBER_LLM_API_KEY", translation_options=None, tts_backend="qwen3tts",
               tts_url="", tts_api_key_env="LIGHTDUBBER_TTS_API_KEY", tts_voice="alloy",
-              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model=""):
+              tts_python=sys.executable, qwen_x_vector_only_mode=True, alignment_model="", dubbing_adapter=""):
     request = SpeechRequest(
         plan=plan, speech_source=speech_source, output_dir=output_dir,
         source_language=source_language, target_language=target_language,
         translation_url=translation_url, translation_model=translation_model, tts_model=tts_model,
         device=device, seed=seed, duration_mode=duration_mode,
         translation_backend=translation_backend, translation_api_key_env=translation_api_key_env,
-        translation_options=translation_options or {},
+        translation_options=translation_options or {}, dubbing_adapter=dubbing_adapter,
         tts_backend=tts_backend, tts_url=tts_url, tts_api_key_env=tts_api_key_env,
         tts_voice=tts_voice, tts_python=tts_python, qwen_x_vector_only_mode=qwen_x_vector_only_mode,
         alignment_model=alignment_model,

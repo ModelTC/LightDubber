@@ -32,7 +32,7 @@ def require_upload_space(settings):
     if shutil.disk_usage(settings.data_dir).free < settings.min_free_bytes + settings.max_upload_bytes:
         raise HTTPException(507, "服务器可用磁盘不足，请稍后再试")
 
-def create_upload_app(store, profile, status, lifespan):
+def create_upload_app(store, profile, status, lifespan, targets=DUBBING_LANGUAGES):
     settings = store.settings
     app = FastAPI(title="LightDubber", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
@@ -70,12 +70,12 @@ def create_upload_app(store, profile, status, lifespan):
             else:
                 csrf = row["csrf"]
         def options(languages):
-            return [{"code": code, "label": LANGUAGE_LABELS[code]} for code in languages]
+            return [{"code": code, "label": LANGUAGE_LABELS.get(code, languages[code])} for code in languages]
 
-        dubbing = options(DUBBING_LANGUAGES)
+        dubbing = options(targets)
         response = JSONResponse({"csrf_token": csrf, "languages": dubbing, "source_languages": options(SOURCE_LANGUAGES),
                                  "target_languages": {"dubbing": dubbing},
-                                 "duration_modes": ["fixed"],
+                                 "output_modes": ["dubbing", "lipsync"], "duration_modes": ["fixed"],
                                  "profiles": [profile], "default_profile": profile["id"],
                                  "service": status(),
                                  "limits": {"max_upload_bytes": settings.max_upload_bytes, "chunk_bytes": settings.chunk_bytes,
@@ -90,8 +90,8 @@ def create_upload_app(store, profile, status, lifespan):
             raise HTTPException(413, "视频文件超过上传大小限制")
         filename = body.filename.replace("\\", "/").rsplit("/", 1)[-1]
         filename = "".join(character for character in filename if character.isprintable())
-        if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
-            raise HTTPException(422, "请选择 MP4、MOV、MKV、WebM、AVI 或 M4V 视频")
+        if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS | {".wav", ".mp3", ".m4a", ".flac", ".ogg"}:
+            raise HTTPException(422, "不支持的音视频文件格式")
         require_upload_space(settings)
         upload_id = secrets.token_hex(16)
         with store.connection(write=True) as db:

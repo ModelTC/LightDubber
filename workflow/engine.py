@@ -62,6 +62,8 @@ def digest(value):
 def normalized_parameters(node, values):
     if not isinstance(values, dict):
         raise ValueError("Node params must be an object")
+    if node.__name__ == "Compose" and "transition_seconds" in values:
+        values = {key: value for key, value in values.items() if key != "transition_seconds"}
     definitions = {item["name"]: item for item in node.parameters}
     unexpected = set(values) - set(definitions)
     if unexpected:

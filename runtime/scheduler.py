@@ -24,6 +24,8 @@ from runtime.processes import StagePool, completed_call
 # video encoding, and speech fitting run in independent CPU processes.
 GPU_CALLS = {
     ("stages.recognition.run", "run_stage"),
+    ("stages.recognition.boundaries", "run_stage"),
+    ("stages.recognition.diarization", "run_stage"),
     ("stages.speakers.run", "run_stage"),
     ("stages.speakers.identity", "run_stage"),
     ("stages.separation.run", "run_stage"),

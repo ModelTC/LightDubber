@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from importlib import import_module
 import json
 import math
 import os
@@ -17,7 +18,7 @@ import soundfile as sf
 
 from runtime.clients import LightX2VSpeechSynthesizer, SpeechSynthesizer
 from runtime.execution import call_function
-from runtime.languages import LANGUAGES
+from runtime.languages import DUBBING_LANGUAGES
 from runtime.models import get
 from runtime.utils import file_signature as signature
 from runtime.utils import read_json, write_json
@@ -36,8 +37,12 @@ def dialogue_context(record, conversation):
                      if item["speaker_id"] == record["speaker_id"]), None)
     if previous is not None and previous not in neighbors:
         neighbors = [previous, *neighbors]
-    return "\n".join(f"{item['id']} ({item['speaker_id']}): {item['text'][:160]}"
-                     for item in neighbors if item["id"] != record["id"])
+    lines = [f"{item['id']} ({item['speaker_id']}): {item['text'][:160]}"
+             for item in neighbors if item["id"] != record["id"]]
+    original_sentence = record.get("source_asr_text", "")
+    if original_sentence and original_sentence != record["text"] and record["text"] in original_sentence:
+        lines.insert(0, f"Original ASR sentence (context only): {original_sentence[:320]}")
+    return "\n".join(lines)
 
 
 def validate_qwen_assets(model_dir):
@@ -173,7 +178,12 @@ def write_api_audio(content, output):
 
 
 class LightX2VSpeechModel:
-    """Clone each reference once per job and reuse its remote speaker ID."""
+    """Clone each reference once and reuse its speaker ID."""
+
+    locales = {
+        "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
+        "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT", "yue": "zh-HK",
+    }
 
     def __init__(self, config):
         self.name = config.tts_model
@@ -192,7 +202,8 @@ class LightX2VSpeechModel:
         audio, rate = sf.read(reference, dtype="float32")
         wav = io.BytesIO()
         sf.write(wav, audio, rate, format="WAV", subtype="PCM_16")
-        speaker_id = client.clone(reference.name, wav.getvalue(), text, language)
+        operation_id = hashlib.sha256(f"{cache_dir.resolve()}:{key}".encode()).hexdigest()
+        speaker_id = client.clone(reference.name, wav.getvalue(), text, language, idempotency_key=operation_id)
         write_json(cache_path, {"speaker_id": speaker_id})
         return speaker_id
 
@@ -203,18 +214,14 @@ class LightX2VSpeechModel:
             return
         cache_dir = Path(request["voice_clone_cache_dir"])
         cache_dir.mkdir(parents=True, exist_ok=True)
-        reference_locales = {
-            "zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "de": "de-DE",
-            "fr": "fr-FR", "ru": "ru-RU", "pt": "pt-BR", "es": "es-MX", "it": "it-IT",
-        }
-        target_language = {"zh": "ZH_CN", "en": "EN_US"}.get(request["language"])
+        target_language = self.locales.get(request["language"], request["language"])
         client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
         speaker_ids = {}
         try:
             for row in pending:
                 reference = Path(row["reference"])
                 text = row.get("reference_text", "")
-                locale = reference_locales[row.get("reference_language") or request["source_language"]]
+                locale = self.locales[row.get("reference_language") or request["source_language"]]
                 key = (reference, text, locale)
                 if key not in speaker_ids:
                     speaker_ids[key] = self.clone_voice(client, cache_dir, *key)
@@ -225,6 +232,8 @@ class LightX2VSpeechModel:
 
 
 def create_speech_model(config):
+    if getattr(config, "dubbing_adapter", ""):
+        return import_module(config.dubbing_adapter).SpeechModel(config)
     backends = {"qwen3tts": QwenSpeechModel, "openai_compatible": APISpeechModel, "lightx2v": LightX2VSpeechModel}
     return backends[config.tts_backend](config)
 
@@ -341,7 +350,7 @@ def qwen_worker(request_path, row_indices=None, batch_size=4):
                                                    row.get("x_vector_only_mode", True), info.st_mtime_ns, info.st_size))
         with qwen_token_limits(model.model.talker, limits):
             audio, rate = model.generate_voice_clone(
-                text=[row["text"] for row in rows], language=LANGUAGES[request["language"]],
+                text=[row["text"] for row in rows], language=DUBBING_LANGUAGES[request["language"]],
                 voice_clone_prompt=prompts, max_new_tokens=max(limits),
             )
         elapsed = time.perf_counter() - started

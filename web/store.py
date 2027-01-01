@@ -27,7 +27,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DUB_DATA_DIR", ROOT / "outputs/web")))
     config: Path = field(default_factory=lambda: Path(os.environ.get("DUB_CONFIG", ROOT / "config.local.json")))
     gpus: tuple[int, ...] = field(default_factory=lambda: tuple(int(value) for value in os.environ.get("DUB_GPUS", "0").split(",")))
-    jobs_per_gpu: int = field(default_factory=lambda: int(os.environ.get("DUB_JOBS_PER_GPU", "2")))
+    jobs_per_gpu: int = field(default_factory=lambda: int(os.environ.get("DUB_JOBS_PER_GPU", "4")))
     keep_final_only: bool = field(default_factory=lambda: os.getenv("DUB_KEEP_FINAL_ONLY") == "1")
     python: str = field(default_factory=lambda: os.environ.get("DUB_PYTHON", sys.executable))
     max_upload_bytes: int = field(default_factory=lambda: int(os.environ.get("DUB_MAX_UPLOAD_MB", "1024")) * 1024**2)
@@ -76,6 +76,14 @@ class Store:
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
             if "output_mode" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN output_mode TEXT NOT NULL DEFAULT 'dubbing'")
+            if "audio_upload_id" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN audio_upload_id TEXT")
+            if "sync_lips" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN sync_lips INTEGER NOT NULL DEFAULT 1")
+            if "options" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
+            if "dubbing_input" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN dubbing_input TEXT")
             if "delivery" not in columns:
                 # NULL retains the existing job's artifacts. Compact jobs start with an empty summary.
                 db.execute("ALTER TABLE jobs ADD COLUMN delivery TEXT")
@@ -134,16 +142,46 @@ class Store:
     def original_name(filename):
         return "original" + Path(filename).suffix.lower()
 
+    def release_inputs(self, job_id):
+        remove_owned_path(self.output(job_id).parent / "dubbing-input")
+
+    def expire_translations(self):
+        now = time.time()
+        if now - getattr(self, "_last_expiry", 0) < 300:
+            return
+        self._last_expiry = now
+        with self.connection(write=True) as db:
+            rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "
+                              "WHERE j.status IN ('translated','failed','canceled') AND j.dubbing_input='speech' "
+                              "AND j.updated_at<? AND u.status!='released'", (now - 86400,)).fetchall()
+            for row in rows:
+                db.execute("UPDATE jobs SET status='failed' WHERE id=? AND status='translated'", (row["id"],))
+                (self.output(row["id"]).parent / "finish-only").unlink(missing_ok=True)
+        for row in rows:
+            self.release_files(row["id"])
+
     def release_files(self, job_id):
         """Reclaim a terminal compact job. Its database summary is committed before any unlink."""
         row = self.job(job_id)
-        if row["delivery"] is None or row["upload_status"] == "released" or row["status"] not in ("succeeded", "failed", "canceled"):
+        if row["status"] not in ("succeeded", "failed", "canceled"):
             return
         output = self.output(job_id)
+        if row["dubbing_input"]:
+            self.release_inputs(job_id)
+        if row["status"] != "succeeded" and (output.parent / "finish-only").exists():
+            return
+        if row["delivery"] is None or row["upload_status"] == "released":
+            return
         succeeded = row["status"] == "succeeded"
         if succeeded:
             delivery = json.loads(row["delivery"])
-            keep = {"source.txt", "translated.txt", delivery["result_video_file"]}
+            keep = {delivery.get("result_video_file") or delivery["result_audio_file"]}
+            if "result_audio_file" in delivery:
+                keep.add(delivery["result_audio_file"])
+            if row["output_mode"] != "lipsync":
+                keep.update(("source.txt", "translated.txt"))
+                if (output / "translated.srt").is_file():
+                    keep.add("translated.srt")
             original = output / self.original_name(row["filename"])
             upload = self.upload_path(row["upload_id"])
             outputs_ready = not (output.parent.is_symlink() or output.is_symlink()) and all(
@@ -170,11 +208,19 @@ class Store:
                     remove_owned_path(path)
         else:
             remove_owned_path(output.parent)
+        if row["audio_upload_id"]:
+            remove_owned_path(self.upload_path(row["audio_upload_id"]).parent)
         remove_owned_path(self.upload_path(row["upload_id"]).parent)
         with self.connection(write=True) as db:
-            db.execute("UPDATE uploads SET status='released' WHERE id=?", (row["upload_id"],))
+            db.execute("UPDATE uploads SET status='released' WHERE id IN (?,?)", (row["upload_id"], row["audio_upload_id"]))
 
     def recover_cleanup(self):
+        # Retained jobs keep their output but release task credentials on every terminal path.
+        for marker in (self.settings.data_dir / "jobs").glob("*/dubbing-input"):
+            with self.connection() as db:
+                row = db.execute("SELECT status FROM jobs WHERE id=?", (marker.parent.name,)).fetchone()
+                if row is None or row["status"] in ("translated", "succeeded", "failed", "canceled"):
+                    remove_owned_path(marker)
         with self.connection() as db:
             rows = db.execute("SELECT j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id "
                               "WHERE j.delivery IS NOT NULL AND j.status IN ('succeeded','failed','canceled') "

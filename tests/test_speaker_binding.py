@@ -48,6 +48,16 @@ class SpeakerBindingTests(unittest.TestCase):
         self.assertEqual([(job["person_id"], job["shot_id"], job["end_frame"]) for job in edits],
                          [("alice", "left", 25)])
 
+    def test_cross_shot_falls_back_to_sustained_local_speech(self):
+        def reply(end):
+            plan = analyzed_plan([segment("a", [("Hello.", 0., .88)]),
+                                  segment("a", [("Still", .96, 1.), ("here.", 1., end)])])
+            self.assertEqual(plan["speakers"]["a"]["person_id"], "alice")
+            return plan["utterances"][-1]
+
+        self.assertEqual(reply(1.40)["person_id"], "bob")
+        self.assertIsNone(reply(1.32)["person_id"])
+
     def test_same_face_cannot_merge_different_acoustic_speakers(self):
         plan = analyzed_plan([segment("a", [("Hello.", 1.08, 1.32)]),
                               segment("b", [("Hi.", 1.40, 1.64)])])

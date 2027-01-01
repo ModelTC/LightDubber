@@ -5,12 +5,12 @@ description: 在 Linux 的八张 NVIDIA L40S 上部署或更新 LightDubber 译�
 
 # 在八张 L40S 上部署 LightDubber
 
-每个 worker 负责一个视频，依次执行预处理、语音识别、说话人定位、对白分离、翻译与本地配音、口型渲染和合成。两种拓扑共用模型目录、HTTP 接口和客户端。
+每个服务默认有 4 个任务槽，可用 `DUB_JOBS_PER_GPU` 调整。单卡默认开启低显存模式，设置 `DUB_LOW_VRAM=0` 可关闭。每个视频依次执行预处理、语音识别、说话人定位、对白分离、翻译与本地配音、口型渲染和合成。两种拓扑共用模型目录、HTTP 接口和客户端。
 
-| 部署方式 | 同时处理的视频 | 业务端口（使用卡 0–7） | 口型渲染 |
+| 部署方式 | 默认任务槽数 | 业务端口（使用卡 0–7） | 口型渲染 |
 | --- | ---: | --- | --- |
-| 8 个单卡 worker | 8 | 18320–18327 | 每条视频在自己的卡上顺序处理各窗口 |
-| 1 个八卡 SP worker | 1 | 18320 | 八卡协同处理同一个 TBDub 窗口，窗口之间依次传递运动状态 |
+| 8 个单卡 worker | 32 | 18320–18327 | 每条视频在自己的卡上顺序处理各窗口 |
+| 1 个八卡 SP worker | 4 | 18320 | 八卡协同处理同一个 TBDub 窗口，窗口之间依次传递运动状态 |
 
 **拓扑选择。** 批量译制优先用八个单卡 worker。本机同时投递 8 条 2 秒视频，全部完成耗时 36.32 秒，SP8 为 202.74 秒。当单段口型延迟优先且八卡空闲时可选 SP8，固定 125 帧口型请求从 10.11 秒降至 8.45 秒。11.2 秒整片的单卡与 SP8 端到端耗时分别为 74.56 秒和 76.68 秒。[测试输入、计时范围与精度](../../../docs/local-precision.md#八张-l40s-上的部署对照)
 
@@ -50,7 +50,7 @@ LightDubber 版本应包含 `scripts/serve_gpu.py --sp-gpus` 和 `scripts/serve_
 
 ## 准备运行环境
 
-当前部署使用 Python 3.11、PyTorch 2.8.0+cu128、SageAttention 2 和 SGL FP8 内核。系统 PATH 需要包含 `git`、`uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip`。Ubuntu 容器缺少 SoX 时可执行 `apt-get update && apt-get install -y sox`。
+当前部署使用 Python 3.11、PyTorch 2.8.0+cu128、SageAttention 2 和 Triton。系统 PATH 需要包含 `git`、`uv`、`ffmpeg`、`ffprobe`、`sox`、`curl`、`unzip`。Ubuntu 容器缺少 SoX 时可执行 `apt-get update && apt-get install -y sox`。
 
 首次安装时，从 LightDubber 根目录创建三个环境并安装依赖。三个解释器可共享基座的 CUDA 算子，主程序和 Qwen3-TTS 分别安装各自兼容的 Transformers。已有可运行的 LightX2V 解释器可直接设为 `TBDUB_PYTHON` 并复用其口型依赖。
 
@@ -62,10 +62,10 @@ export TBDUB_PYTHON="$PWD/.venv-tbdub/bin/python"
 "$TBDUB_PYTHON" -m pip install -e "${LIGHTX2V_PATH}[tbdub]" \
   'torch==2.8.0+cu128' 'torchvision==0.23.0+cu128' 'torchaudio==2.8.0+cu128' \
   scikit-image==0.25.2 pillow-heif==1.9.0
-"$TBDUB_PYTHON" -c 'import torch, sgl_kernel, flashinfer; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
+"$TBDUB_PYTHON" -c 'import torch, triton, flashinfer; from sageattention import sageattn; print(torch.__version__, torch.cuda.device_count())'
 ```
 
-若基座没有可用的 SGL，安装与 PyTorch/CUDA 对应的 wheel。主程序和 TTS 的安装脚本接受 `SGL_KERNEL_WHEEL`，口型环境也需要安装同一 ABI 的 SGL。口型配置使用 SageAttention 2、FP8 GEMM、DiT/VAE 编译和预热。[单卡配置](../../../configs/tbdub_fp8_l40s.json)
+单卡和序列并行共用 [TBDub 配置](../../../configs/tbdub_fp8_l40s.json)。确认 LightX2V 支持 `fp8-triton`，并将自定义配置中的 `dit_quant_scheme` 和 `tbdub_projection_scheme` 都设为 `fp8-triton`。主程序和本地 TTS 仍可通过 `SGL_KERNEL_WHEEL` 安装匹配的 SGL 内核。
 
 ## 下载模型
 
@@ -100,6 +100,15 @@ export DUB_GPUS=0,1,2,3,4,5,6,7
 bash scripts/serve_gpus.sh
 ```
 
+**使用云端音色克隆。** 在私有服务环境中设置 `LIGHTX2V_API_KEY`，
+自定义服务地址时设置 HTTPS 的 `LIGHTX2V_BASE_URL`。客户端通过 LightX2V API 为各角色创建音色，
+再使用目标语言生成译音。识别、分人、对白分离和 TBDub 仍在本地运行。
+此模式无需 `.venv-tts` 和本地 Qwen3-TTS 权重。
+
+```bash
+DUB_GPUS=0 bash scripts/serve_gpus.sh --tts-backend lightx2v
+```
+
 **一个八卡 SP worker。** 两种拓扑占用同一组卡。切换前暂停新提交，在另一终端检查当前队列。以下命令在服务已启动过的各卡上以只读方式统计排队与运行中的任务，全部为零后，在原启动终端按 Ctrl+C，等启动器退出。
 
 ```bash
@@ -124,7 +133,7 @@ export DUB_GPUS=0
 
 `--sp-gpus` 的第一张卡承载业务流水线，包括识别、分离、人物定位和本地 Qwen3-TTS。TBDub 通过 torchrun 启动 8 个 rank，24 个注意力头使用 Ulysses 序列并行，PCIe 卡间采用 FP8 all-to-all。最终 VAE 解码和成片写入由主 rank 完成。此时客户端设置 `DUB_GPUS=0`，只探测一个业务端口。若显式指定 `--api http://127.0.0.1:18320`，多条请求会进入这一个服务的队列。
 
-首次模型加载、图捕获和编译需要时间。在另一个终端进入同一环境的 LightDubber 根目录，沿用相同的 `DUB_GPUS` 与 `DUB_PORT_BASE` 设置。检查所选卡，全部返回 `ok`、各有一个就绪 worker 后再提交。
+首次模型加载、图捕获和编译需要时间。在另一个终端进入同一环境的 LightDubber 根目录，沿用相同的 `DUB_GPUS` 与 `DUB_PORT_BASE` 设置。检查所选卡，全部返回 `ok`、所有任务槽就绪 后再提交。
 
 ```bash
 .venv/bin/python - <<'PY'
@@ -138,7 +147,7 @@ for gpu in map(int, os.getenv("DUB_GPUS", "0,1,2,3,4,5,6,7").split(",")):
         h = json.load(response)
     print(gpu, base + gpu, h["status"], h["ready_workers"], h["busy_workers"])
     assert h["status"] == "ok" and h["model_gpus"] == [gpu]
-    assert h["total_workers"] == h["ready_workers"] == 1
+    assert h["total_workers"] == h["ready_workers"] == int(os.getenv("DUB_JOBS_PER_GPU", "4"))
 PY
 ```
 
@@ -155,7 +164,7 @@ PY
 
 本机测试可将 `--source` 换成 `../翻译测试case/3af56437-33ba-4fb9-b24e-eee2d33f666f-output_video.mp4`，用 `--target-language ja` 生成日语配音和口型。
 
-多视频可直接用同一客户端函数并发提交。以下示例将 `inputs/` 下的 MP4 译成英语，每个输入各用一个结果目录，最多同时处理八个。同一 Linux 网络命名空间中的自动提交会先独占一个空闲端口的提交名额，再上传视频。全部占用时，新调用等待有卡空闲，选卡和等待任务完成共用 `--timeout` 的预算，默认 14,400 秒。如果所有端口都未就绪，先按上一节检查服务。
+多视频可直接用同一客户端函数并发提交。以下示例将 `inputs/` 下的 MP4 译成英语，每个输入各用一个结果目录，最多同时处理八个。同一 Linux 网络命名空间中的自动提交会先预留一个空闲任务槽，再上传视频。全部占用时，新调用等待任务槽释放，选卡和等待任务完成共用 `--timeout` 的预算，默认 14,400 秒。如果所有端口都未就绪，先按上一节检查服务。
 
 ```bash
 .venv/bin/python - <<'PY'

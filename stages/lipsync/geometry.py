@@ -526,6 +526,41 @@ def blend_crop_video_with_ref(video, ref_video_frames, replace_border_latents_wi
     return blended_frames
 
 
+def paste_video_delta(video, raw_frames, boxes, reference_path, *, regions_only=False):
+    """Use decoded changes over the source, retaining generated pixels for large edits."""
+    with np.load(reference_path, allow_pickle=False) as data:
+        reference, weights = data["reference"], data["weights"]
+    n = len(video)
+    if (n != len(raw_frames) or n != len(boxes) or reference.shape != (n, HEIGHT, WIDTH, 3)
+            or weights.shape != ((n + 3) // 4, HEIGHT // 16, WIDTH // 16)):
+        raise ValueError("TBDub reference does not match the generated crop timeline")
+    inner = build_blurred_border_mask(HEIGHT, WIDTH, 16, 16, 16, 16, 33)[0]
+    result = []
+    for i, (generated, frame, box) in enumerate(zip(video, raw_frames, boxes)):
+        x, y, right, bottom = box
+        w, h = right - x, bottom - y
+        interpolation = cv2.INTER_CUBIC if min(w, h) >= WIDTH else cv2.INTER_LINEAR
+        original = np.asarray(frame.crop(box).convert("RGB"))
+        change = cv2.subtract(np.asarray(generated), reference[i], dtype=cv2.CV_32F)
+        change = cv2.resize(change * inner[:, :, None], (w, h), interpolation=interpolation)
+        # A latent covers four frames. Interpolate at the centers of consecutive groups.
+        t = max(0, (i - 1.5) / 4)
+        j = int(t)
+        strength = weights[j] * (1 - t + j) + weights[min(j + 1, len(weights) - 1)] * (t - j)
+        mix = cv2.resize(strength, (w, h)) * cv2.resize(inner, (w, h))
+        decoded = cv2.resize(reference[i], (w, h), interpolation=interpolation)
+        change += cv2.subtract(decoded, original, dtype=cv2.CV_32F) * mix[:, :, None]
+        outer = build_blurred_border_mask(h, w, 8 if y else 0, 8 if bottom < frame.height else 0,
+                                          8 if x else 0, 8 if right < frame.width else 0, 17)[0]
+        patch = Image.fromarray(cv2.add(original, change * outer[:, :, None], dtype=cv2.CV_8U))
+        if not regions_only:
+            full = frame.convert("RGB")
+            full.paste(patch, (x, y))
+            patch = full
+        result.append(patch)
+    return result
+
+
 def paste_video_back(video, raw_video_frames, bboxes, *, regions_only=False):
     num_frames = min(len(video), len(raw_video_frames), len(bboxes))
     result_frames = []
@@ -535,7 +570,10 @@ def paste_video_back(video, raw_video_frames, bboxes, *, regions_only=False):
         x1, y1, x2, y2 = bboxes[frame_idx]
         bbox_w = x2 - x1
         bbox_h = y2 - y1
-        resized_generated = cv2.resize(generated_frame, (bbox_w, bbox_h))
+        height, width = generated_frame.shape[:2]
+        upscale = bbox_w >= width and bbox_h >= height and (bbox_w > width or bbox_h > height)
+        interpolation = cv2.INTER_CUBIC if upscale else cv2.INTER_LINEAR
+        resized_generated = cv2.resize(generated_frame, (bbox_w, bbox_h), interpolation=interpolation)
         original_region = np.asarray(raw_frame.crop((x1, y1, x2, y2)).convert("RGB"))
         blended_region = apply_edge_mask(
             resized_generated,

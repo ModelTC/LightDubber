@@ -38,11 +38,15 @@ def normalize_config(config):
             raise ValueError(f"LightX2V TTS supports {LIGHTX2V_TTS_MODEL}; remove or correct tts_model")
     config = {**defaults, **config}
     config.pop("s3fd_repo", None)
+    config.pop("transition_seconds", None)  # Older configurations supplied a time fade for paste-back.
     config.pop("duration_fit", None)  # Older configurations used a separate API timing path.
     for key in PYTHON_KEYS:
         config.setdefault(key, config["python"])
         config[key] = str((ROOT / config[key]).absolute())
-    if config["translation_backend"] not in ("lightllm", "vllm", "openai_compatible"):
+    if config.get("dubbing_adapter"):
+        config.update(translation_backend="adapter", translation_model=config["dubbing_adapter"],
+                      translation_url="", translation_api_key_env="", translation_options={})
+    elif config["translation_backend"] not in ("lightllm", "vllm", "openai_compatible"):
         raise ValueError(f"Unsupported translation backend: {config['translation_backend']}")
     if config["tts_backend"] not in ("qwen3tts", "openai_compatible", "lightx2v"):
         raise ValueError(f"Unsupported TTS backend: {config['tts_backend']}")
