@@ -1,0 +1,99 @@
+[
+  {
+    "scene": "short-drama",
+    "check": "The second line rebukes a late arrival. Keep the last speaker's excuse unfinished, including the missing object.",
+    "turns": [
+      ["A", 2.1, "抱歉，路上堵了两个小时。"],
+      ["B", 1.6, "你还知道回来啊。"],
+      ["A", 1.5, "我本来是想给……"],
+      ["B", 1.3, "行了，别解释了。"]
+    ]
+  },
+  {
+    "scene": "animated-dialogue",
+    "check": "Friends tease each other. The interruption cuts off the recipient. The last line dismisses the teasing.",
+    "turns": [
+      ["A", 1.8, "你不是说不爱吃甜的吗？"],
+      ["B", 1.5, "那是给别人买的。"],
+      ["A", 1.2, "哦，原来是给……"],
+      ["B", 1.4, "你很闲？"]
+    ]
+  },
+  {
+    "scene": "interview",
+    "check": "The host asks about availability literally and addresses a teacher, not a relative. Keep Wednesday and Friday distinct.",
+    "turns": [
+      ["host", 2.8, "王老师，听说您下周不用上课？"],
+      ["guest", 1.9, "对，学生们放假了。"],
+      ["host", 1.8, "那您周三有空吗？"],
+      ["guest", 2.2, "周三不行，周五下午可以。"]
+    ]
+  },
+  {
+    "scene": "product",
+    "check": "One presenter. Preserve the quantities, the negation and the discount condition. Do not invent a currency or a relative.",
+    "turns": [
+      ["host", 2.1, "姐妹们，先别急着下单。"],
+      ["host", 2.8, "这款不是买一送一，是第二件半价。"],
+      ["host", 2.5, "满两百才包邮，别忘了领券。"]
+    ]
+  },
+  {
+    "scene": "interview-en",
+    "from": "en",
+    "to": "zh",
+    "check": "The host refers to a team decision. The guest denies a delay, then corrects the date. Keep release and recording distinct.",
+    "turns": [
+      ["host", 2.4, "You pushed the release back a week, right?"],
+      ["guest", 3.5, "No, we moved the recording. It still comes out on May third."]
+    ]
+  },
+  {
+    "scene": "interrupted-reply",
+    "check": "A speaker is cut off. The other person's line must not supply the unfinished word.",
+    "turns": [
+      ["A", 2.1, "等一下，这封信是写给……"],
+      ["B", 1.4, "我不想知道。"]
+    ]
+  },
+  {
+    "scene": "missing-recipient",
+    "check": "The addressee is explicitly named. The reviewer must restore the missing name even before a change of speaker.",
+    "turns": [
+      ["A", 2.5, "这封信是写给安娜的。"],
+      ["B", 1.7, "我知道了。"]
+    ],
+    "draft": ["This letter is for...", "I see."]
+  },
+  {
+    "scene": "changed-quantity",
+    "check": "Recover the original number and the negation.",
+    "turns": [
+      ["host", 2.9, "运费是十五元，不是五十元。"],
+      ["guest", 1.8, "那就寄两件吧。"]
+    ],
+    "draft": ["Shipping is fifty yuan, not fifteen.", "Then send two."]
+  },
+  {
+    "scene": "asr-cutoff",
+    "check": "ASR left periods on a cut-off and a retort. Do not supply the recipient or confuse the two people.",
+    "turns": [
+      ["A", 1.4, "早知道就多点一份了。"],
+      ["B", 0.4, "吃我的。"],
+      ["A", 0.56, "你不吃吗？"],
+      ["B", 0.56, "不喜欢甜的。"],
+      ["C", 1.68, "那你每次来都点草莓蛋糕干嘛？"],
+      ["C", 2.48, "而且，之夏上周请假，他点的是美式。"],
+      ["C", 1.44, "哦，原来是给。"],
+      ["B", 0.4, "你很闲。"]
+    ]
+  },
+  {
+    "scene": "family",
+    "check": "Keep the parent-child relationship and the second speaker's request to pause. Do not invent a name for Mom.",
+    "turns": [
+      ["child", 2.6, "妈，我有件事想跟你说。"],
+      ["parent", 2.2, "等我把车停好再说。"]
+    ]
+  }
+]

@@ -5,6 +5,7 @@ import math
 
 from runtime.languages import language_name
 from stages.speech.model import dialogue_context
+from stages.speech.scene import line_notes
 from stages.speech.timing import CJK, available_seconds, natural_duration_bounds, text_units, unit_budget
 
 
@@ -127,7 +128,7 @@ def _natural_timing(record, target_language):
         "natural_speech_target_seconds": round(target, 3),
         "natural_duration_min_seconds": round(natural_min, 3),
         "natural_duration_max_seconds": round(natural_max, 3),
-        "approximate_spoken_units": unit_budget(target, target_language),
+        "approximate_spoken_units": unit_budget(target, target_language) if target >= 1.6 else None,
     }
 
 
@@ -156,19 +157,52 @@ def translation_output_hint(target_language):
     )
 
 
-def timed_translation_prompt(record, conversation, source_language, target_language):
+def turn_context(record, conversation):
+    """Mark speaker changes without exposing draft translations as context."""
+    i = next((i for i, row in enumerate(conversation) if row["id"] == record["id"]), None)
+    if i is None:
+        return ""
+    rows = conversation[max(0, i - 8):i + 9]
+    roles = dict.fromkeys(row["speaker_id"] for row in rows)
+    if len(roles) < 2:
+        return ""
+    roles = {speaker: chr(65 + n) for n, speaker in enumerate(roles)}
+
+    def quote(row):
+        return roles[row["speaker_id"]] + ": " + row["text"][:160].rstrip("。")
+
+    lines = []
+    for row in rows:
+        text = "[your line]" if row["id"] == record["id"] else row["text"][:160]
+        lines.append(f"{roles[row['speaker_id']]}: {text}")
+    lines.append(f"{roles[record['speaker_id']]} is speaking now.")
+    earlier = [quote(r) for r in conversation[max(0, i - 8):i] if r["speaker_id"] == record["speaker_id"]]
+    if earlier:
+        lines.append("Earlier lines by this speaker: " + " / ".join(earlier[-3:]))
+    if i:
+        lines.append("Immediately before: " + quote(conversation[i - 1]))
+    if i + 1 < len(conversation):
+        lines.append("Next: " + quote(conversation[i + 1]))
+    return "\n".join(lines)
+
+
+def timed_translation_prompt(record, conversation, source_language, target_language, scene=None):
     """Translate a whole speaker turn at approximately the original natural pace."""
     timing = _natural_timing(record, target_language)
-    context = dialogue_context(record, conversation)
+    notes = line_notes(scene, record, conversation)
     if clauses := anchored_source_clauses(record):
-        return anchored_translation_prompt(record, context, source_language, target_language, clauses)
-    return (
+        context = dialogue_context(record, conversation)
+        return notes + anchored_translation_prompt(record, context, source_language, target_language, clauses)
+    units = timing["approximate_spoken_units"]
+    pace = (f"The pacing estimate is about {units} {_spoken_unit(target_language)}." if units else
+            "Use a natural short line within the measured range. Do not drop the verb or intent to save a word.")
+    introduction = (
         f"The original line lasts {timing['source_duration_seconds']:.2f} seconds. "
         f"Aim for natural speech near {timing['natural_speech_target_seconds']:.2f} seconds, with an "
         f"acceptable measured range of {timing['natural_duration_min_seconds']:.2f} to "
         f"{timing['natural_duration_max_seconds']:.2f} seconds. "
         f"The usable placement window is {timing['available_seconds']:.2f} seconds. "
-        f"The pacing estimate is about {timing['approximate_spoken_units']} {_spoken_unit(target_language)}.\n"
+        f"{pace}\n"
         f"{clause_timing_hint(record)}"
         f"Translate the source line from {language_name(source_language)} into idiomatic spoken "
         f"{language_name(target_language)}. Keep the speaker's intent, tone, facts, numbers, "
@@ -177,9 +211,52 @@ def timed_translation_prompt(record, conversation, source_language, target_langu
         "the line would run long. Use an idiomatic brief equivalent for a short reaction. "
         f"{SPOKEN_FLOW} "
         "Keep the essential meaning when the timing estimate is tight.\n\n"
-        f"Dialogue context (do not translate):\n{context}\n\n"
+    )
+    short = text_units(record["text"], source_language) <= 6
+    intent = (scene or {}).get("turns", {}).get(record["id"], {}).get("intent")
+    if intent in ("retort", "teasing", "unfinished") and timing["source_duration_seconds"] <= 2:
+        short = True
+    turns = ""
+    is_reply = conversation and conversation[0]["id"] != record["id"]
+    if (short or is_reply) and record.get("source_asr_text") in (None, "", record["text"]):
+        turns = turn_context(record, conversation)
+    if turns and short:
+        tone = (
+            "People often use a short rhetorical question to object to someone meddling. Use a sharp, idiomatic retort "
+            "when a character is being teased. Keep a sincere question literal. A reproach should sound pointed, "
+            "not like a neutral observation. Preserve sarcasm without inventing a motive.\n"
+            if intent in ("reproach", "teasing", "retort") else
+            "For ordinary statements and refusals, translate what the speaker actually says, including the main verb. "
+            "Do not turn a statement into a question because it trails off. Keep a sincere question literal. "
+            "Use a pointed rhetorical question if the speaker is pushing back against teasing or prying.\n"
+        )
+        return (
+            f"{introduction}Conversation:\n{turns}\n{notes}\n"
+            "Dialogue is transcribed by ear. Periods are unreliable. When a different speaker interjects, a fragment "
+            "may trail off mid-sentence. Do not complete it or guess its missing object. Mark a cut-off with an ellipsis. "
+            f"{tone}"
+            f"Current speaker: {record['text'].rstrip('。')}\n"
+            f"Return only the spoken {language_name(target_language)} translation of the current speaker’s line."
+        )
+    hint = ""
+    if turns:
+        hint = ("Identify what each speaker is replying to. Keep the distinction between similar events "
+                "and preserve which event each date refers to. Leave the subject implicit if its identity is unclear.")
+    elif conversation and all(row["speaker_id"] == record["speaker_id"] for row in conversation):
+        if intent == "address":
+            hint = ("For a sales pitch, address the customers as an audience. "
+                    "Use a friendly greeting without family terms. Preserve inclusive prices and quantities.")
+        else:
+            hint = ("Keep inclusive price and quantity thresholds inclusive. Use a natural form of "
+                    "address for a presenter speaking to an audience.")
+    context = turns or dialogue_context(record, conversation)
+    return (
+        f"{introduction}Dialogue context (do not translate):\n{context}\n{notes}\n"
         f"Source line:\n{record['text']}\n\n"
         f"{translation_output_hint(target_language)}"
+        + ("\n" + hint if hint else "")
+        + ("\nMake the rebuke audible. Preserve the speaker's irony instead of just naming what happened."
+           if intent == "reproach" else "")
     )
 
 
@@ -195,9 +272,10 @@ def duration_shortening_budget(record, attempts, target_language):
     return max(1, min(units - 1, math.floor(units * upper / measured)))
 
 
-def retry_translation_prompt(record, conversation, source_language, target_language, attempts):
+def retry_translation_prompt(record, conversation, source_language, target_language, attempts, scene=None):
     """Show the LLM the source timing and measured speech for all tried translations."""
     context = dialogue_context(record, conversation)
+    notes = line_notes(scene, record, conversation)
     original = record["end"] - record["start"]
     lower, upper = natural_duration_bounds(record)
     measures = [
@@ -218,8 +296,25 @@ def retry_translation_prompt(record, conversation, source_language, target_langu
             shortening + f"Measured takes: {json.dumps(measures, ensure_ascii=False)}. Aim for {lower:.2f} "
             f"to {upper:.2f} seconds. Rephrase for that duration while keeping the same facts and pauses.\n"
         )
-        return anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback)
+        return notes + anchored_translation_prompt(record, context, source_language, target_language, clauses, feedback)
+    if record.get("source_asr_text") in (None, "", record["text"]):
+        context = turn_context(record, conversation) or context
     previous = measures[-1]["measured_seconds"]
+    intent = (scene or {}).get("turns", {}).get(record["id"], {}).get("intent")
+    comeback = ""
+    if budget and intent in ("retort", "reproach", "teasing") and available_seconds(record) <= 2:
+        i = next((i for i, r in enumerate(conversation) if r["id"] == record["id"]), None)
+        if i and conversation[i - 1]["speaker_id"] != record["speaker_id"]:
+            if any((record.get(key) or "").rstrip().endswith(("?", "？", "؟")) for key in ("text", "target_text")):
+                comeback = ("保持原文的反问和讽刺语气。用目标语言的日常口语回击对方的调侃，"
+                            "不要逐字直译，不要复述上文。只输出一句简短的反问句。\n")
+            elif (conversation[i - 1].get("target_text") or "").rstrip().endswith(("...", "…", "—")):
+                comeback = "保留接话的语气。反问要简短，明确的拒绝或陈述要保留原意和句式。\n"
+    last_try = ""
+    if budget and attempts[-1].get("reused_version"):
+        last_try = ("The last rewrite did not shorten the take. Use a different construction. "
+                    "Remove redundant wording and use contractions where idiomatic. "
+                    f"Count before answering: at most {budget} {_spoken_unit(target_language)}.\n")
     guidance = (
         "Use a shorter idiomatic expression if the measured takes ran long. If they were too short, "
         "restore useful detail from the current source or use a fuller natural expression. "
@@ -229,6 +324,7 @@ def retry_translation_prompt(record, conversation, source_language, target_langu
         "Do not add facts or filler. For very brief reactions, keep the wording idiomatic and brief."
     )
     return (
+        f"{notes}"
         f"Translate this {language_name(source_language)} line again into spoken {language_name(target_language)}.\n"
         f"Original duration: {original:.3f} seconds. "
         f"Target natural speech: {lower:.3f} to {upper:.3f} seconds. "
@@ -241,5 +337,7 @@ def retry_translation_prompt(record, conversation, source_language, target_langu
         f"Source line:\n{record['text']}\n\n"
         f"{translation_output_hint(target_language)}\n"
         "Start over from the source words above. Remove content belonging to neighboring lines. "
-        "End at the same thought boundary, including an unfinished clause."
+        "End at the same thought boundary, including an unfinished clause. Keep the emotion of a short reply. "
+        "A rhetorical question should still sound like one, even when shortened.\n"
+        f"{comeback}{last_try}"
     )
