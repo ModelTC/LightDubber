@@ -170,6 +170,79 @@ class StandalonePlanTests(unittest.TestCase):
         turns["target"] = [{"speaker_id": "cue", "start": 0, "end": 2}]
         self.assertEqual(bind_replacement(vision, identity, turns, timed=True)[1], {})
 
+    def test_longer_subtitle_can_cover_one_complete_short_turn(self):
+        frames = list(range(50))
+        a = {"id": "a", "frames": frames, "asd_scores": [-1] * 17 + [2] * 14 + [-1] * 19}
+        b = {"id": "b", "frames": frames, "asd_scores": [-2] * 50}
+        vision = {"fps": 25, "frames": 50, "tracks": [a, b],
+                  "shots": [{"start_frame": 0, "end_frame": 50}]}
+        identity = {"track_to_person": {"a": "left", "b": "right"}, "tracks": [a, b]}
+        source = {"speaker_id": "s", "start": .68, "end": 1.24}
+        cue = {"speaker_id": "t", "start": .36, "end": 1.60}
+        turns = {"source": [source], "target": [cue]}
+
+        def match():
+            return bind_replacement(vision, identity, turns, timed=True)[1]
+
+        self.assertEqual(match(), {"t": "left"})
+        self.assertEqual(bind_replacement(vision, identity, turns)[1], {})
+        turns["source"].append({"speaker_id": "other", "start": .4, "end": .6})
+        self.assertEqual(match(), {})
+        turns["source"].pop()
+        turns["target"].append({"speaker_id": "other", "start": 1.52, "end": 1.6})
+        self.assertEqual(match(), {})
+        turns["target"].pop()
+        cue["end"] = 1.96
+        self.assertEqual(match(), {})
+        cue["end"] = 1.60
+        b["asd_scores"][38] = 1
+        self.assertEqual(match(), {})
+        b["asd_scores"][38] = -2
+        a["asd_scores"][12] = None
+        self.assertEqual(match(), {})
+        a["asd_scores"][12] = -1
+        vision["shots"] = [{"start_frame": 0, "end_frame": 32}, {"start_frame": 32, "end_frame": 50}]
+        self.assertEqual(match(), {})
+
+    def test_untimed_short_reply_needs_an_independent_voice_and_face_match(self):
+        frames = list(range(130))
+        left = {"id": "a", "frames": frames, "asd_scores": [-2] * len(frames)}
+        right = {"id": "b", "frames": frames, "asd_scores": [-2] * len(frames)}
+        left["asd_scores"][0:15] = left["asd_scores"][87:102] = [2] * 15
+        right["asd_scores"][40:55] = [2] * 15
+        shots = [{"start_frame": a, "end_frame": b} for a, b in [(0, 40), (40, 80), (80, 130)]]
+        vision = {"fps": 25, "frames": len(frames), "tracks": [left, right], "shots": shots}
+        identity = {"track_to_person": {"a": "left", "b": "right"}, "tracks": [left, right]}
+
+        def turn(speaker, start, end):
+            return {"speaker_id": speaker, "start": start / 25, "end": end / 25}
+
+        source = [turn("a", 0, 15), turn("b", 40, 55), turn("a", 87, 102)]
+        target = [turn("dub", 0, 15), turn("dub", 40, 55), turn("dub", 80, 113)]
+
+        def reply(frame=90):
+            labels, people, _ = bind_replacement(vision, identity, {"source": source, "target": target})
+            return people.get(labels[frame])
+
+        self.assertEqual(reply(), "left")
+        target[0]["speaker_id"] = "different"
+        self.assertIsNone(reply())
+        target[0]["speaker_id"] = "dub"
+        right["asd_scores"][104] = 1
+        self.assertIsNone(reply())
+        right["asd_scores"][104] = -2
+        target.append(turn("dub", 113, 118))
+        self.assertIsNone(reply())
+        target.pop()
+        target[-1]["end"] = 114 / 25
+        self.assertIsNone(reply())
+        target[-1]["end"] = 113 / 25
+        shots[-1:] = [{"start_frame": 80, "end_frame": 111}, {"start_frame": 111, "end_frame": 130}]
+        self.assertIsNone(reply())
+        shots[-2]["end_frame"] = shots[-1]["start_frame"] = 108
+        self.assertEqual(reply(), "left")
+        self.assertIsNone(reply(109))
+
     def test_target_with_conflicting_timing_is_left_unbound(self):
         from stages.lipsync.speaker_binding import replacement_people
 
