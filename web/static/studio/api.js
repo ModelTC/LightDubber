@@ -37,9 +37,10 @@ export const api = {
   create: (name, graph) => request('/api/studio/workflows', { method: 'PUT', body: { name, graph } }),
   save: (id, name, graph, revision) =>
     request(`/api/studio/workflows/${id}`, { method: 'PUT', body: { name, graph, revision } }),
-  run: (id, target, revision) =>
-    request(`/api/studio/workflows/${id}/run`, { method: 'POST', body: { target, revision } }),
+  run: (id, target, revision, check_language) =>
+    request(`/api/studio/workflows/${id}/run`, { method: 'POST', body: { target, revision, check_language } }),
   runGraph: (id, run) => request(`/api/studio/workflows/${id}/runs/${run}/graph`),
+  versions: (id) => request(`/api/studio/workflows/${id}/versions`),
   runState: (id, run) => request(`/api/studio/workflows/${id}/runs/${run}`),
   nodeState: (id, run, node) => request(`/api/studio/workflows/${id}/runs/${run}/nodes/${node}`),
   cancel: (id, run) =>

@@ -114,7 +114,7 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
             session.headers["Cookie"] = "dub_session=" + state["cookie"]
         info = request("GET", "/api/bootstrap").json()
         if receipt:
-            cookie = session.cookies.get("dub_session")
+            cookie = session.cookies[info.get("session_cookie", "dub_session")]
             if state.get("cookie") and cookie != state["cookie"]:
                 raise RuntimeError("Upstream session expired; refusing to resubmit")
             # A new session gives a confirmed failed job a fresh upstream ID.
@@ -126,7 +126,7 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
                     session.headers.pop("Cookie", None)
                     session.cookies.clear()
                     info = request("GET", "/api/bootstrap").json()
-                    cookie = session.cookies["dub_session"]
+                    cookie = session.cookies[info.get("session_cookie", "dub_session")]
             persist(api=url, cookie=cookie, csrf=info["csrf_token"], request_id=request_id, attempt=attempt)
         targets = [entry["code"] for entry in info["languages"]]
         if output_mode == "dubbing" and target_language not in targets:
@@ -180,13 +180,15 @@ def dub_video(source, target_language, output, api=None, source_language="auto",
         print(f"{url}  job {job['id']}", flush=True)
         if api:
             deadline = time.monotonic() + timeout
-        stage = None
+        stage, last_print = None, 0
         while job["status"] in ("queued", "running"):
-            progress = (job["status"], job["stage"])
-            if progress != stage:
+            activity = job.get("activity") or {}
+            progress = (job["status"], job["stage"], activity.get("label"))
+            if progress != stage or time.monotonic() - last_print >= 30:
                 if not api and job["status"] == "running":
                     reservation.close()  # The job now counts towards busy_workers.
-                print(f"{job['progress']}%  {job['stage_label']}", flush=True)
+                print(" · ".join(filter(None, (activity.get("label", job["stage_label"]), activity.get("detail")))), flush=True)
+                last_print = time.monotonic()
                 stage = progress
                 if progress_file:
                     progress_file.write_text(job["stage"] or job["status"])
@@ -268,3 +270,7 @@ if __name__ == "__main__":
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
             print(error, file=sys.stderr)
             sys.exit(75)
+        except (RuntimeError, ValueError, OSError) as error:
+            sys.exit(str(error))
+        except KeyboardInterrupt:
+            sys.exit(130)

@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 from runtime.paths import JobPaths
+from runtime.progress import publish
 from runtime.utils import write_json
 from stages.recognition.model import diarize_nemotron3, transcribe_qwen3
 from stages.recognition.utils import SAMPLE_RATE, label_words, read_mono
@@ -18,9 +19,11 @@ def run_stage(*, audio, output, language, asr_model, align_model, diar_model, de
     with path.open("rb") as source:
         fingerprint = hashlib.file_digest(source, "sha256").hexdigest()
 
+    publish("speakers")
     speakers = diarize_nemotron3(waveform, duration, model_path=diar_model, device=device)
     turns = speakers["diarization"]
     write_json(output.with_name(output.stem + "_diarization.json"), speakers)
+    publish("recognition")
     asr = transcribe_qwen3(waveform, asr_model=asr_model, align_model=align_model,
                            language=language, device=device, turns=turns)
     asr.update(audio_sha256=fingerprint, duration=duration, source_audio=str(path))

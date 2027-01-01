@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from runtime.config import LIGHTX2V_TTS_MODEL
+
 
 logger = logging.getLogger(__name__)
 API_ATTEMPTS = 3
@@ -120,7 +122,9 @@ def request_api(send, url, operation, *, attempts=API_ATTEMPTS, retry_statuses=A
                 failure += " VOICE_PROVIDER_BUSY"
         logger.warning("%s (%s) retry %d/%d after %s in %.1fs", operation, urlsplit(url).hostname or "API",
                        attempt, retry_limit - 1, failure, wait)
-        time.sleep(wait)
+        from runtime.progress import loading
+        with loading("retry"):
+            time.sleep(wait)
 
 
 def create_translator(config, *, min_tokens=None):
@@ -215,7 +219,7 @@ def voice_clone_clip(audio):
 
 
 class LightX2VSpeechSynthesizer:
-    """LightX2V voice cloning and WAV synthesis with Fish Audio S2 Pro."""
+    """LightX2V voice cloning and WAV synthesis."""
 
     def __init__(self, url, api_key_env):
         self.url = url.rstrip("/")
@@ -231,7 +235,7 @@ class LightX2VSpeechSynthesizer:
             data.update(reference_mode="manual", text=text)
         # Only a connection timeout or explicit rate limit can safely resubmit the clone.
         response = request_api(
-            self.session.post, f"{self.url}/api/v1/voice/clone", "LightX2V Fish S2 Pro voice clone",
+            self.session.post, f"{self.url}/api/v1/voice/clone", "LightX2V voice clone",
             retry_statuses=(429,), headers={"Idempotency-Key": idempotency_key},
             data=data, files={"file": (filename, audio, "audio/wav")}, timeout=(10, 240),
         )
@@ -239,14 +243,14 @@ class LightX2VSpeechSynthesizer:
         speaker_id = result.get("speaker_id")
         if not isinstance(speaker_id, str) or not speaker_id.strip():
             raise ValueError("LightX2V voice clone response did not include a speaker_id")
-        if result.get("provider") not in (None, "fish_s2"):
-            raise ValueError("LightX2V did not create the requested Fish Audio S2 Pro voice")
+        if result.get("provider") not in (None, LIGHTX2V_TTS_MODEL):
+            raise ValueError("LightX2V returned a voice from an unexpected provider")
         return speaker_id
 
     def __call__(self, text, speaker_id, language):
         body = {"speaker_id": speaker_id, "text": text, "speed": 1.0, "language": language}
         response = request_api(self.session.post, f"{self.url}/api/v1/voice/clone/tts",
-                               "LightX2V Fish S2 Pro speech synthesis", voice_synthesis=True,
+                               "LightX2V speech synthesis", voice_synthesis=True,
                                json=body, timeout=(10, 180))
         return response.content
 

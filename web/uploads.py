@@ -2,9 +2,12 @@
 
 import asyncio
 import hashlib
+import json
 import logging
+import math
 import secrets
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -15,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
 from runtime.languages import DUBBING_LANGUAGES, LANGUAGE_LABELS, SOURCE_LANGUAGES
-from web.store import COOKIE
 
 STATIC = Path(__file__).parent / "static"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
@@ -28,9 +30,34 @@ class UploadInput(BaseModel):
     size: int = Field(gt=0)
 
 
+def probe_video(path, settings, *, require_audio=True, audio_only=False):
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                                 "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg",
+                                 "-show_streams", "-show_format", "-of", "json", str(path)],
+                                capture_output=True, timeout=20, check=True)
+        media = json.loads(result.stdout)
+        streams = media["streams"]
+        if require_audio and not any(stream["codec_type"] == "audio" for stream in streams):
+            raise ValueError("missing audio")
+        stream = next(s for s in streams if s["codec_type"] == ("audio" if audio_only else "video"))
+        if not audio_only and min(stream["width"], stream["height"]) <= 0:
+            raise ValueError("invalid dimensions")
+        duration = float(media["format"]["duration"] if require_audio and not audio_only
+                         else stream.get("duration") or media["format"]["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("invalid media")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration, TypeError):
+        raise HTTPException(422, "无法读取所需的音视频轨道") from None
+    if settings.max_duration_seconds > 0 and duration > settings.max_duration_seconds:
+        raise HTTPException(422, f"视频最长支持 {settings.max_duration_seconds:g} 秒")
+    return duration
+
+
 def require_upload_space(settings):
     if shutil.disk_usage(settings.data_dir).free < settings.min_free_bytes + settings.max_upload_bytes:
         raise HTTPException(507, "服务器可用磁盘不足，请稍后再试")
+
 
 def create_upload_app(store, profile, status, lifespan, targets=DUBBING_LANGUAGES):
     settings = store.settings
@@ -40,7 +67,7 @@ def create_upload_app(store, profile, status, lifespan, targets=DUBBING_LANGUAGE
 
     @app.middleware("http")
     async def security_headers(request, call_next):
-        workflow = request.url.path.startswith("/api/studio/")
+        workflow = request.url.path.startswith(("/api/studio/", "/api/cloud/projects/"))
         if request.method in {"POST", "DELETE"} or (request.method == "PUT" and workflow):
             limit = 8 * 1024**2 if workflow else 16 * 1024
             body = bytearray()
@@ -53,13 +80,13 @@ def create_upload_app(store, profile, status, lifespan, targets=DUBBING_LANGUAGE
         response.headers.update({"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                                  "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
                                  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"})
-        if request.url.path in {"/", "/studio"} or request.url.path.startswith(("/api/", "/static/")):
+        if request.url.path in {"/", "/studio", "/classic"} or request.url.path.startswith(("/api/", "/static/")):
             response.headers["Cache-Control"] = "private, no-store"
         return response
 
     @app.get("/api/bootstrap")
     def bootstrap(request: Request):
-        token = request.cookies.get(COOKIE, "")
+        token = store.session_token(request)
         owner = hashlib.sha256(token.encode()).hexdigest()
         with store.connection(write=True) as db:
             row = db.execute("SELECT * FROM sessions WHERE id=?", (owner,)).fetchone()
@@ -73,14 +100,15 @@ def create_upload_app(store, profile, status, lifespan, targets=DUBBING_LANGUAGE
             return [{"code": code, "label": LANGUAGE_LABELS.get(code, languages[code])} for code in languages]
 
         dubbing = options(targets)
-        response = JSONResponse({"csrf_token": csrf, "languages": dubbing, "source_languages": options(SOURCE_LANGUAGES),
+        response = JSONResponse({"csrf_token": csrf, "session_cookie": store.cookie,
+                                 "languages": dubbing, "source_languages": options(SOURCE_LANGUAGES),
                                  "target_languages": {"dubbing": dubbing},
                                  "output_modes": ["dubbing", "lipsync"], "duration_modes": ["fixed"],
                                  "profiles": [profile], "default_profile": profile["id"],
                                  "service": status(),
                                  "limits": {"max_upload_bytes": settings.max_upload_bytes, "chunk_bytes": settings.chunk_bytes,
                                             "max_duration_seconds": settings.max_duration_seconds}})
-        response.set_cookie(COOKIE, token, httponly=True, secure=request.url.scheme == "https", samesite="lax", max_age=30 * 86400)
+        response.set_cookie(store.cookie, token, httponly=True, secure=request.url.scheme == "https", samesite="lax", max_age=30 * 86400)
         return response
 
     @app.post("/api/uploads", status_code=201)

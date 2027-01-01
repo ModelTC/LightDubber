@@ -17,23 +17,35 @@ ROOT = Path(__file__).resolve().parent
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    transfer = commands.add_parser("import", help="Get a one-time code to open a local CLI job in the workbench")
+    transfer.add_argument("output", type=Path, help="Output file from translate or lipsync")
     setup = commands.add_parser("setup", help="Install Python packages and download models")
-    start = commands.add_parser("start", help="Run the workbench or Studio")
+    start = commands.add_parser("start", help="Run the workbench")
     check = commands.add_parser("check", help="Check weights, GPU, ports and free space before starting")
     for command in (setup, start, check):
-        command.add_argument("--backend", choices=("local", "api"), default="local",
-                             help="Translation and speech synthesis (default: local)")
-    for command in (start, check):
+        command.add_argument("--backend", choices=("local", "api", "cloud"), default="local",
+                             help="Use cloud for the CPU-only workbench")
+    for command in (setup, start, check):
         command.add_argument("--gpu", type=int, default=0, help="NVIDIA device index (default: 0)")
-    start.add_argument("--ui", choices=("web", "studio"), default="web")
-    start.add_argument("--low-vram", action="store_true",
-                       help="Load local models in stages on one GPU (workbench only)")
+    start.add_argument("--ui", choices=("web", "studio"), default="web", help=argparse.SUPPRESS)
+    start.add_argument("--low-vram", action="store_true", default=os.getenv("DUB_LOW_VRAM") == "1",
+                       help="Load local models in stages on one GPU")
     start.add_argument("--lipsync-precision", choices=("fp8", "bf16"),
                        help="TBDub Student precision (FP8 with --low-vram, otherwise BF16)")
     start.add_argument("--download", action="store_true", help="Download missing models before starting")
-    only = setup.add_mutually_exclusive_group()
-    only.add_argument("--packages-only", action="store_true")
-    only.add_argument("--models-only", action="store_true")
+    for command in (setup, check):
+        only = command.add_mutually_exclusive_group()
+        only.add_argument("--packages-only", action="store_true")
+        only.add_argument("--models-only", action="store_true")
+        command.add_argument("--offline", action="store_true", help="Never contact package or model hosts")
+        command.add_argument("--mirror", default=os.getenv("DUB_MODEL_MIRROR", ""),
+                             help="Model directory or HTTP mirror with the same layout as models/")
+    setup.set_defaults(preflight=False)
+    setup.add_argument("--refresh", action="store_true", help="Recheck installed packages with uv")
+    setup.add_argument("--workers", type=int, default=os.getenv("DUB_DOWNLOAD_WORKERS", "2"))
+    setup.add_argument("--retries", type=int, default=os.getenv("DUB_DOWNLOAD_RETRIES", "3"))
+    check.add_argument("--preflight", action="store_true", help="Check host and connectivity before setup")
+    check.add_argument("--json", action="store_true", help="Print a shareable diagnostic report without paths or keys")
     cancel = commands.add_parser("cancel", help="Cancel a cloud task using its receipt")
     cancel.add_argument("receipt", type=Path)
     cancel.add_argument("--api-url", help="Platform origin (default: LIGHTX2V_API_URL)")
@@ -59,9 +71,14 @@ def arguments():
         client.add_argument("video", type=Path)
         client.add_argument("--output", type=Path, help="Default: <video>.<language or lipsync>.mp4")
     args = parser.parse_args()
+    if getattr(args, "backend", None) == "cloud":
+        if args.command in ("setup", "check") and args.models_only:
+            parser.error("The cloud workbench needs no model weights")
+        if args.command == "start" and (args.ui != "web" or args.download or args.lipsync_precision):
+            parser.error("--backend cloud runs the web workbench without local models")
     if args.command == "start":
-        if args.low_vram and (args.backend != "local" or args.ui != "web"):
-            parser.error("--low-vram requires the local workbench")
+        if args.low_vram and args.backend != "local":
+            parser.error("--low-vram requires --backend local")
         if not args.lipsync_precision:
             args.lipsync_precision = "fp8" if args.low_vram else "bf16"
     if getattr(args, "gpu", 0) < 0:
@@ -108,14 +125,70 @@ def arguments():
     return args
 
 
-def download(models, local):
-    if check_weights(models, local):
-        subprocess.run(["bash", "scripts/download_models.sh", "all" if local else "api"], check=True)
-    print("Verifying model checksums...", flush=True)
-    missing = check_weights(models, local, verify=True)
-    if missing:
-        sys.exit("Missing or invalid files:\n  " + "\n  ".join(missing))
-    print("Models ready.", flush=True)
+def download(models, local, args):
+    from scripts.fetch_weights import install
+
+    mirror = getattr(args, "mirror", os.getenv("DUB_MODEL_MIRROR", ""))
+    if getattr(args, "offline", False):
+        if not mirror:
+            missing = check_weights(models, local, verify=True)
+            if missing:
+                sys.exit("Offline: supply --mirror DIRECTORY to repair:\n  " + "\n  ".join(missing))
+            print("Models verified offline.")
+            return
+        if "://" in mirror:
+            sys.exit("--offline requires a local mirror directory")
+    install(models, local, mirror=mirror, workers=int(getattr(args, "workers", os.getenv("DUB_DOWNLOAD_WORKERS", "2"))),
+            retries=int(getattr(args, "retries", os.getenv("DUB_DOWNLOAD_RETRIES", "3"))))
+
+
+def setup(args, runtime, models, port):
+    import fcntl
+    from scripts.bootstrap import ensure_tools, install_packages
+    from scripts.check_runtime import Checks
+
+    if args.offline:
+        os.environ.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never", HF_HUB_OFFLINE="1")
+        if not args.models_only and not os.getenv("DUB_PACKAGE_DIR"):
+            sys.exit("Set DUB_PACKAGE_DIR to an offline package directory, including wheels/.")
+    report = Checks()
+    report.host(args, runtime, models, installing=True)
+    report.finish()
+    if not args.models_only:
+        runtime.mkdir(parents=True, exist_ok=True)
+        with (runtime / ".install.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit("Another setup is installing into this runtime. Wait for it to finish.")
+            ensure_tools(runtime, args.backend, args.offline)
+            if args.backend == "cloud":
+                return cloud_workbench("setup", runtime, port)
+            install_packages(runtime, args.backend, args.refresh)
+    if not args.packages_only:
+        os.environ["PATH"] += os.pathsep + str(runtime / "main/bin")
+        download(models, args.backend == "local", args)
+        print(f"Next: ./lightdubber check --backend {args.backend} --gpu {args.gpu}")
+
+
+def cloud_workbench(command, runtime, port):
+    python = runtime / "cloud/bin/python"
+    if command == "setup":
+        if not shutil.which("uv"):
+            sys.exit("Install uv to set up the cloud workbench.")
+        if not python.is_file():
+            subprocess.run(["uv", "venv", "--python", "3.11", python.parents[1]], check=True)
+        packages = os.getenv("DUB_PACKAGE_DIR")
+        options = ["--no-index", "--find-links", Path(packages) / "wheels"] if packages else []
+        subprocess.run(["uv", "pip", "install", "--python", python, *options, "-r", "requirements-web.txt"], check=True)
+        return
+    if not python.is_file():
+        sys.exit("Run ./lightdubber setup --backend cloud first.")
+    if not shutil.which("ffprobe"):
+        sys.exit("Install FFmpeg with ffprobe.")
+    os.environ.setdefault("DUB_DATA_DIR", str(Path(os.getenv("DUB_RUN_ROOT", ROOT / "outputs")) / "cloud/data"))
+    os.execv(python, [str(python), "-m", "uvicorn", "web.cloud:create_app", "--factory",
+                      "--host", os.getenv("HOST", "127.0.0.1"), "--port", port, "--no-access-log"])
 
 
 def main():
@@ -132,9 +205,16 @@ def main():
         else:
             env[name + "_PYTHON"] = str(directory / "bin/python")
     env["LIGHTX2V_PATH"] = str(runtime / "LightX2V")
-    env["PATH"] = str(runtime / "main/lib/ffmpeg") + os.pathsep + env["PATH"]
+    env["PATH"] = os.pathsep.join((str(runtime / "bin"), str(runtime / "main/lib/ffmpeg"), env["PATH"]))
     python = env["DUB_PYTHON"]
     port = env.setdefault("PORT", "18320")
+    if args.command == "import":
+        from scripts.projects import import_code
+
+        try:
+            return import_code(args.output, port)
+        except (OSError, RuntimeError, ValueError) as error:
+            sys.exit(str(error))
     if args.command in ("translate", "lipsync", "cancel"):
         from scripts.hybrid import run
 
@@ -143,39 +223,35 @@ def main():
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             sys.exit(str(error))
 
+    for key in ("DUB_PACKAGE_DIR", "DUB_TOOLS_DIR"):
+        if env.get(key):
+            env[key] = str(Path(env[key]).expanduser().resolve())
+    if getattr(args, "mirror", "") and "://" not in args.mirror:
+        args.mirror = str(Path(args.mirror).expanduser().resolve())
     os.chdir(ROOT)
-    local = args.backend == "local"
     if args.command == "setup":
-        tools = ["curl", "unzip"] if args.models_only else ["uv", "curl", "tar", "sha256sum", "unzip", "ffprobe"]
-        if local and not args.models_only:
-            tools.append("sox")
-        missing = [tool for tool in tools if not shutil.which(tool)]
-        if missing:
-            sys.exit("Install these system tools first: " + ", ".join(missing))
-        if not args.models_only:
-            options = ["--translation", "vllm"] if local else ["--tts", "api"]
-            subprocess.run(["bash", "scripts/install.sh", "--tbdub", *options], check=True)
-        if not args.packages_only:
-            download(models, local)
-            print(f"Next: ./lightdubber check --backend {args.backend} --gpu 0")
-        return
+        return setup(args, runtime, models, port)
+    if args.command == "check":
+        from scripts.check_runtime import check
+        return check(args, runtime, models)
+    if args.backend == "cloud":
+        return cloud_workbench(args.command, runtime, port)
+    local = args.backend == "local"
     executables = [python, env["TBDUB_PYTHON"], "ffmpeg", "ffprobe"]
     if local:
         executables += [env["VLLM_BIN"], env["TTS_PYTHON"], "sox"]
     missing = [x for x in executables if not shutil.which(x)]
     if not (runtime / "LightX2V/lightx2v").is_dir():
         missing.append("LightX2V")
-    if not missing and args.command == "start" and args.download and check_weights(models, local):
-        download(models, local)
-    missing.extend(check_weights(models, local, verify=args.command == "check"))
+    if not missing and args.download:
+        env["PATH"] += os.pathsep + str(runtime / "main/bin")
+        download(models, local, args)
+    missing.extend(check_weights(models, local))
     if missing:
         sys.exit("Missing or invalid files:\n  " + "\n  ".join(missing) +
                  f"\nRun ./lightdubber setup --backend {args.backend}")
     gpu = str(args.gpu)
     env.update(DUB_GPUS=gpu, TBDUB_GPUS=gpu, TRANSLATION_GPU=gpu, TRANSLATION_BACKEND="vllm")
-    if args.command == "check":
-        env["CUDA_VISIBLE_DEVICES"] = gpu
-        os.execv(python, [python, "-m", "scripts.check_runtime", args.backend])
     env.pop("DUB_STAGED", None)
     env["DUB_FP8_LIPSYNC"] = "1" if args.lipsync_precision == "fp8" else "0"
     if args.low_vram:
@@ -193,5 +269,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
+    except KeyboardInterrupt:
+        sys.exit("Interrupted. Rerun setup to resume incomplete downloads." if len(sys.argv) > 1 and sys.argv[1] == "setup" else 130)

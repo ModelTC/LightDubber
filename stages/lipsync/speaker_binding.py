@@ -83,13 +83,44 @@ def match_voices(vision, identity, source, target, *, per_turn):
     return people, replacement_people(source, target, people, vision["fps"])
 
 
+def extended_cues(vision, identity, turns, missing, source_binding, labels):
+    """A longer dub can cover the whole source line yet overlap it for less than half its duration."""
+    count, fps = vision["frames"], vision["fps"]
+    margin = round(MIN_EVIDENCE_SECONDS * fps)
+    faces = frame_evidence(vision, identity)
+    cuts = {shot["start_frame"] for shot in vision["shots"]}
+    sources = [(turn_frames(t, count, fps), t["speaker_id"]) for t in turns["source"]]
+    for cue in turns["target"]:
+        key = cue["speaker_id"]
+        if key not in missing:
+            continue
+        window = turn_frames(cue, count, fps)
+        if not window or any(labels[f] != key or f != window.start and f in cuts for f in window):
+            continue
+        matches = [(span, speaker) for span, speaker in sources if span.start < window.stop and span.stop > window.start]
+        if len(matches) != 1:
+            continue
+        (span, speaker), = matches
+        if not (0 <= span.start - window.start <= margin and 0 <= window.stop - span.stop <= margin):
+            continue
+        person = source_binding.get(f"{speaker}/{key}")
+        if person is None or any(f not in faces[person] for f in window):
+            continue
+        if any(scores.get(f, 0) > 0 for other, scores in faces.items() if other != person for f in window):
+            continue
+        yield key, person
+
+
 def bind_replacement(vision, identity, diarization, *, timed=False):
     count, fps = vision["frames"], vision["fps"]
     source_labels = exclusive_speakers(diarization["source"], count, fps)
     target_labels = exclusive_speakers(diarization["target"], count, fps)
     source_binding, target_binding = match_voices(vision, identity, source_labels, target_labels, per_turn=timed)
     missing = {turn["speaker_id"] for turn in diarization["target"]} - target_binding.keys()
-    if missing and not timed:
+    if missing and timed:
+        target_binding.update(extended_cues(vision, identity, diarization, missing, source_binding, target_labels))
+        missing.difference_update(target_binding)
+    elif missing:
         # A face can get a different identity after a cut. Retry only unbound voices within each shot.
         local = [None] * count
         for shot in vision["shots"]:

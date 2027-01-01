@@ -49,8 +49,12 @@ class Settings:
 
 
 class Store:
-    def __init__(self, settings):
+    studio = False
+    cloud = False
+
+    def __init__(self, settings, cookie=COOKIE):
         self.settings = settings
+        self.legacy_cookie = cookie
         for directory in (settings.data_dir, settings.data_dir / "uploads", settings.data_dir / "jobs"):
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             directory.chmod(0o700)
@@ -58,6 +62,7 @@ class Store:
         with self.connection() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS instance AS SELECT lower(hex(randomblob(8))) AS id;
                 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS uploads (
                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT NOT NULL,
@@ -72,6 +77,8 @@ class Store:
                     created_at REAL NOT NULL, updated_at REAL NOT NULL,
                     recoveries INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
             """)
+            # Cookies span ports. Keep the name stable across restarts and SSH forwards.
+            self.cookie = f"{cookie}_{db.execute('SELECT id FROM instance').fetchone()[0]}"
         with self.connection(write=True) as db:
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
             if "output_mode" not in columns:
@@ -233,6 +240,11 @@ class Store:
 
     def capacity(self, db, owner, include_uploads=False):
         pending = "SELECT owner FROM jobs WHERE status IN ('queued','running')"
+        if self.cloud:
+            pending += " UNION ALL SELECT owner FROM cloud_projects WHERE status IN ('queued','running','canceling') AND child IS NULL"
+        if self.studio:
+            pending += (" UNION ALL SELECT w.owner FROM workflow_runs r JOIN workflows w ON r.workflow_id=w.id"
+                        " WHERE r.status IN ('preparing','queued','running','canceling')")
         if include_uploads:
             pending += " UNION ALL SELECT owner FROM uploads WHERE status='uploading'"
         rows = db.execute(pending).fetchall()
@@ -249,8 +261,12 @@ class Store:
             self.upload_path(row["id"]).unlink(missing_ok=True)
             db.execute("UPDATE uploads SET status='expired' WHERE id=?", (row["id"],))
 
+    def session_token(self, request):
+        # Older browsers and CLI receipts still use the original cookie name.
+        return request.cookies.get(self.cookie, request.cookies.get(self.legacy_cookie, ""))
+
     def session(self, request, mutate=False):
-        token = request.cookies.get(COOKIE, "")
+        token = self.session_token(request)
         owner = hashlib.sha256(token.encode()).hexdigest()
         with self.connection() as db:
             row = db.execute("SELECT * FROM sessions WHERE id=?", (owner,)).fetchone()

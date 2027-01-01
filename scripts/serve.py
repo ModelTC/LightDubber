@@ -1,4 +1,4 @@
-"""Start a complete local/API dubbing service or the editable Studio canvas."""
+"""Start the dubbing workbench with local models or APIs."""
 import argparse
 import getpass
 import json
@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from runtime.config import load_config
+from runtime.progress import loading
 from scripts.configure import ROOT, configure
 from scripts.services import Services, check_ports, exclusive_data
 
@@ -24,7 +25,7 @@ LIGHTX2V_API = "https://x2v.light-ai.top"
 def arguments():
     parser = argparse.ArgumentParser(
         description=__doc__, epilog="Run 'bash scripts/serve.sh MODE --help' for model paths, GPUs and options.")
-    modes = parser.add_subparsers(dest="mode", required=True)
+    modes = parser.add_subparsers(dest="mode", required=True, metavar="{local,api}")
     common = ("Standalone launch: MODEL_DIR (default models/) and LIGHTX2V_PATH (LightX2V checkout). "
               "DUB_GPUS selects pipeline workers; TBDUB_GPUS selects lip-sync replicas (comma-separated). "
               "DUB_RUN_ROOT controls log and data storage; PORT sets the web port.")
@@ -33,7 +34,8 @@ def arguments():
     for mode, description, settings in (("local", "Local translation and voice cloning", local),
                                         ("api", "TokenHub translation and LightX2V voice cloning", api),
                                         ("studio", "Editable node canvas at /studio", f"{local} {api}")):
-        command = modes.add_parser(mode, help=description, description=description, epilog=f"{common} {settings}")
+        summary = {} if mode == "studio" else {"help": description}
+        command = modes.add_parser(mode, description=description, epilog=f"{common} {settings}", **summary)
         source = command.add_mutually_exclusive_group()
         source.add_argument("--config", type=Path, help="Use this config and already-running model services")
         if mode == "studio":
@@ -152,12 +154,13 @@ def run_directory(root, mode):
     return run
 
 
-def fp8_config(directory, python, models):
+def fp8_config(directory, python, models, log=None):
     source = models / "tbdub_student.safetensors"
     target = directory.parent / f"tbdub_student_fp8_{source.stat().st_mtime_ns}.safetensors"
     if not target.exists():
-        subprocess.run([python, "-m", "scripts.tbdub_fp8", source, target], check=True,
-                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+        with loading("fp8", log):
+            subprocess.run([python, "-m", "scripts.tbdub_fp8", source, target], check=True,
+                           env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
     config = json.loads((ROOT / "configs/tbdub_server.json").read_text())
     config.update(dit_quantized=True, dit_quantized_ckpt=str(target), dit_quant_scheme="fp8-triton",
                   tbdub_projection_scheme="fp8-triton")
@@ -183,7 +186,7 @@ def start_models(services, config, backend, workers, checkout, timeout, *, tbdub
     tbdub_python = ROOT / ".venv-tbdub/bin/python" if tbdub_config else config["python"]
     python = executable(os.getenv("TBDUB_PYTHON", tbdub_python))
     if workers and not tbdub_config and services.env.get("DUB_FP8_LIPSYNC") == "1":
-        tbdub_config = fp8_config(services.directory, python, models / "tbdub")
+        tbdub_config = fp8_config(services.directory, python, models / "tbdub", services.env.get("DUB_STAGE_LOG"))
     for gpu, port, metric in workers:
         name = f"tbdub-{port}"
         env = dict(GPU_ID=gpu, HOST="127.0.0.1", PORT=str(port), METRIC_PORT=str(metric), PYTHON_BIN=python,
@@ -224,7 +227,7 @@ def main():
     port = int(os.getenv("PORT", "18321" if studio else "18320"))
     origin = port_url(port)
     run_root = path_setting("DUB_RUN_ROOT", ROOT / "outputs")
-    data = path_setting("DUB_DATA_DIR", run_root / args.mode / "data")
+    data = path_setting("DUB_DATA_DIR", run_root / backend / "data")
     timeout = float(os.getenv("STARTUP_TIMEOUT", "300"))
     workers = []
     checkout = None
@@ -275,7 +278,7 @@ def main():
     tunnel = tunnel_command(origin) if args.public else None
     os.umask(0o077)
     with exclusive_data(data) as lock_fd:
-        directory = run_directory(run_root, args.mode)
+        directory = run_directory(run_root, backend)
         path = directory / "config.json"
         path.write_text(json.dumps(config, indent=2) + "\n")
         gpus = os.getenv("DUB_GPUS", "2")
@@ -294,6 +297,8 @@ def main():
             services.start("web", command, env={**env, **secrets}, pass_fds=(lock_fd,))
             services.ready("web", origin + "/healthz", healthy, timeout)
             print("Local URL:", origin + page, flush=True)
+            if env.get("DUB_STAGED", os.getenv("DUB_STAGED")) == "1":
+                print("Low VRAM: the service is ready. Models load on demand and warm up on first use.", flush=True)
             if tunnel:
                 services.start("tunnel", tunnel)
                 print("Public URL:", services.public_url() + page, flush=True)

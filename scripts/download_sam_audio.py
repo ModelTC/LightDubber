@@ -6,9 +6,6 @@ import json
 import os
 from pathlib import Path
 
-import requests
-from huggingface_hub import snapshot_download
-
 HF_REPO = "facebook/sam-audio-large-tv"
 HF_REVISION = "main"
 MODELSCOPE_REVISION = "5777e8e25dd83384b13d62feca0de84fb7b4e9eb"
@@ -28,6 +25,8 @@ def file_hash(path):
 
 
 def modelscope_file(name, output, workers=16):
+    import requests
+
     destination = output / name
     if destination.exists():
         if file_hash(destination) != SHA256[name]:
@@ -57,6 +56,8 @@ def modelscope_file(name, output, workers=16):
 
 
 def download(model_dir, source, workers=16):
+    from huggingface_hub import snapshot_download
+
     model_dir.mkdir(parents=True, exist_ok=True)
     if source == "modelscope":
         for name in SHA256:

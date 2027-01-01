@@ -11,7 +11,23 @@ The examples use the [25-second demo clip](../examples/dialogue.mp4). Run the co
 | Lip sync for an existing mix | [Use your own soundtrack](#mix) | Only for local lip sync |
 | Consistent names or a chance to review the script | [Apply a glossary and listen before rendering](#review) | None for this example |
 
-[Resume a download](#resume) · [LightX2V Studio](https://x2v.light-ai.top/)
+[Resume a download](#resume) · [LightX2V web app](https://x2v.light-ai.top/)
+
+<a id="workbench"></a>
+
+## Connect the API in the workbench
+
+Click **本地翻配 · 本地口型** below the video. Here we’ve selected Seed Audio 1.5 for dubbing and kept lip sync on the local GPU. Enter your [LightX2V API key](https://x2v.light-ai.top/api-keys) and click **验证并连接** (Verify and connect).
+
+<img src="assets/workbench-settings.png" width="420" alt="Seed Audio 1.5 for cloud dubbing and local lip sync" />
+
+Before submitting, check which files will be uploaded and how many credits the job is likely to cost. The 20 credits shown below are a test value. Check the estimate for your own clip, or click **取消** (Cancel) to change the settings.
+
+<img src="assets/workbench-quote.png" width="420" alt="Example confirmation dialog showing a test estimate and the option to cancel" />
+
+If the price goes up before submission or a retry, the workbench pauses and shows both estimates. Click **查看新报价** (View new estimate) to review the cost. The workbench waits for your confirmation before it submits or retries the job.
+
+[See what each setup uploads](installation.md#cloud) · [Compare editing options by model](workbench.md#settings)
 
 <a id="cloud"></a>
 
@@ -33,7 +49,7 @@ echo
 
 **Common options**
 
-- **Dubbing model.** Choose `--dub seed` for Seed Audio or `--dub lightdubber-api` for hosted LightDubber. Request a quote to check availability, languages and output formats.
+- **Dubbing model.** Choose `--dub seed` for Seed Audio 1.5 or `--dub lightdubber-api` for LightDubber Pro. Request a quote to check availability, languages and output formats.
 - **API endpoint.** Set `LIGHTX2V_API_URL` or pass `--api-url` to change the default. Use the HTTPS origin without `/api/v1` and only send your key to a service you trust. HTTP works on loopback addresses for local testing.
 - **Audio output.** Use `--lipsync off` or `--no-sync-lips` to replace the soundtrack and keep the picture intact. For a WAV file alone, also pass `--output-type audio`.
 - **Line-by-line dubbing.** [The local service’s `--backend api` option](installation.md#api) calls translation and speech services for each line and runs the video pipeline on your GPU. You can skip this option for the cloud job above.
@@ -46,7 +62,7 @@ echo
 
 Set `LIGHTX2V_API_KEY` as shown above and [start the local service](installation.md#native). Both options use the original video for lip sync. Check the quote for the command you choose, then replace `--quote` with `--yes`.
 
-- **Cloud dubbing, local lip sync.** `--dub seed` sends the video to Seed Audio and leaves lip sync on your GPU. For hosted LightDubber, use `--dub lightdubber-api` instead.
+- **Cloud dubbing, local lip sync.** `--dub seed` sends the video to Seed Audio and leaves lip sync on your GPU. For LightDubber Pro, use `--dub lightdubber-api` instead.
 - **Local dubbing, cloud lip sync.** `--dub local --lipsync api` generates the dub locally, then sends the video, mix and timed lines to TBDub.
 
 ```bash
@@ -135,12 +151,13 @@ In `revised.lipsync.json`, `rendered` lists the intervals with new mouth movemen
 
 ## Resume a download or recover a job
 
-**Keep the task receipt.** Before uploading, the CLI saves a receipt next to your output, for example `outputs/hosted.task.json`. Use `--receipt` to choose another location.
+**Keep the task receipt** so you can resume downloads. Before uploading, the CLI saves it next to your output, for example `outputs/hosted.task.json`. Git ignores `*.task.json` by default. If you choose a different path with `--receipt`, keep that file out of commits and shared folders too.
 
 If a link expires or a download stalls, the CLI requests fresh links for the same task once. If the transfer still fails, repeat the command with the same inputs and output path. You can omit `--yes`. The CLI checks file hashes and resumes from the saved ranges.
 
 Partial downloads live in `$XDG_STATE_HOME/lightdubber/downloads` (default `~/.local/state/lightdubber/downloads`). The CLI clears each entry once the download finishes. You can delete the cached ranges if you abandon a download.
 
 - **Missing confirmation.** The CLI uses the receipt key to look up the original job. If it can’t find the job, check your account before submitting again.
-- **Failed job.** Once you’ve confirmed the failure, add `--retry-failed --yes` to request recovery. Use a new output name for new inputs or a fresh dub.
+- **Failed job.** Check the task status and original charge before adding `--retry-failed --yes`. Retrying a failed task can incur another charge, even with the original task ID. Use a new output name for new inputs or a fresh dub.
+- **Lost connection during a retry.** Run the same command with the original receipt and output path, leaving out `--retry-failed` and `--yes`. The workbench also checks the original job first. If the receipt is missing or damaged, check the job and its charges on the platform.
 - **Cancellation.** Run `./lightdubber cancel outputs/hosted.task.json` to cancel a queued or running cloud job. If you use a custom service, keep the original API address.

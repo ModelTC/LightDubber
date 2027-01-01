@@ -295,6 +295,7 @@ def engine_loop(config_path, roles):
             from runtime.models import info
             channel.send({"type": "info", "models": info()})
             continue
+        os.environ["DUB_STAGE_LOG"] = request["log"]
         with stage_output(request["log"]):
             result = execute_call(FunctionCall(**request["call"]), request["capture"])
         channel.send(result)

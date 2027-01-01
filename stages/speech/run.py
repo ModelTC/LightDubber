@@ -1,7 +1,7 @@
 """翻译原片对白，按说话人克隆音色，并在同一时间轴安排目标语言语音。"""
 
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
 from dataclasses import asdict, dataclass, field
 import json
@@ -15,6 +15,7 @@ import numpy as np
 import soundfile as sf
 from runtime.utils import file_signature as signature, write_json
 from runtime.clients import create_translator
+from runtime.progress import publish
 from runtime.execution import call_function
 
 from stages.speakers.bind import words_text
@@ -402,12 +403,19 @@ def translate_one(record, *, conversation, config, output):
         translator.close()
 
 
-def parallel_translation(function, records, output, workers=4):
+def parallel_translation(function, records, output, workers=4, *, version=1):
     """Bound outstanding requests and preserve dialogue order."""
     started = time.perf_counter()
     try:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="translation") as executor:
-            return list(executor.map(function, records))
+            step = "translation" if version == 1 else "rewrite"
+            publish(step, 0, len(records), attempt=version if version > 1 else None)
+            pending = {executor.submit(function, row): i for i, row in enumerate(records)}
+            result = [None] * len(records)
+            for count, future in enumerate(as_completed(pending), 1):
+                result[pending[future]] = future.result()
+                publish(step, count, len(records), attempt=version if version > 1 else None)
+            return result
     finally:
         if output is not None:
             record_timing(output, "translation_wall", time.perf_counter() - started, len(records))
@@ -708,7 +716,7 @@ def retry_translation_one(row, *, attempts, conversation, config, output, versio
 def retry_translations(records, attempts, conversation, config, output, version):
     function = partial(retry_translation_one, attempts=attempts, conversation=conversation,
                        config=config, output=output, version=version)
-    return parallel_translation(function, records, output)
+    return parallel_translation(function, records, output, version=version)
 
 
 def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER_VERSION,
@@ -748,6 +756,7 @@ def fit_dialogue(records, references, config, output, *, tts_takes=TTS_TAKES_PER
                 break
             take_output = version_output / f"take_{take}"
             take_output.mkdir(exist_ok=True)
+            publish("retake" if version > 1 or take > 1 else "tts", 0, len(current))
             candidates = [{**row, "tts_sample_offset": (take - 1) * 71} for row in current]
             measured = synthesize(candidates, references, config, take_output, attempt=version - 1,
                                   voice_clone_cache_dir=voice_clone_cache_dir)
@@ -808,6 +817,7 @@ def restore_fitted_audio(records, references, config, output, *, voice_clone_cac
 
 
 def review_fitted_dialogue(records, references, plan, config, output):
+    publish("review")
     reviewed, summary = review_translations(records, plan, config, output)
     changed = {item["id"] for item in summary["changes"] if item["before"] != item["after"]}
     directory = output / "translation_review"
@@ -893,7 +903,7 @@ def retimed_dialogue(records, output, aligner, language, failures):
             yield record, row, audio
 
 
-def assemble(records, references, plan, config, output):
+def assemble(records, references, plan, config, output, reused=None):
     duration = plan["frames"] / plan["fps"]
     samples = round(duration * 48000)
     tracks = {speaker: np.zeros((samples, 2), np.float32) for speaker in references}
@@ -930,6 +940,17 @@ def assemble(records, references, plan, config, output):
             aligner.close()
     if failures:
         duration_fit_error(failures, output)
+    if reused:
+        # Reuse the final waveform, including pauses and subtitle timing, without a second retime.
+        for row in reused.values():
+            audio, rate = sf.read(row["tts_aligned_path"], dtype="float32", always_2d=True)
+            first, last = round(row["start"] * 48000), round(row["end"] * 48000)
+            if rate != 48000 or audio.shape != (last - first, 2):
+                raise ValueError(f"Invalid cached audio for {row['id']}")
+            tracks[row["speaker_id"]][first:last] += audio
+            utterances.append({**row, "tts_reused": True})
+        order = {row["id"]: i for i, row in enumerate(plan["utterances"])}
+        utterances.sort(key=lambda row: order[row["id"]])
     require_complete_dialogue(utterances, output, "speech_generation")
     full = sum(tracks.values(), np.zeros((samples, 2), np.float32))
     peak = float(np.max(np.abs(full))) if samples else 0
@@ -996,10 +1017,19 @@ def assemble_worker(request_path):
     if resident_cuda and config.tts_backend == "qwen3tts" and config.tts_python != sys.executable:
         # All takes are complete. Release the separate TTS interpreter's scratch space on this card.
         call_function(config.tts_python, "torch.cuda", "empty_cache", {})
-    result = assemble(request["records"], request["references"], request["plan"], config, output)
+    result = assemble(request["records"], request["references"], request["plan"], config, output, request.get("reused"))
     if resident_cuda:
         torch.cuda.empty_cache()
     write_json(output / "assembly_result.json", result)
+
+
+def assemble_speech(records, references, plan, config, output, reused=None):
+    publish("align")
+    assembly_request = output / "assembly_request.json"
+    write_json(assembly_request, {"records": records, "references": references, "plan": plan,
+                                  "reused": reused, "config": asdict(config), "output": str(output)})
+    call_function(sys.executable, "stages.speech.run", "assemble_worker", {"request_path": str(assembly_request)})
+    return json.loads((output / "assembly_result.json").read_text())
 
 
 def run_speech(config):
@@ -1095,11 +1125,7 @@ def run_speech(config):
     for record in records:
         save_record(output, record)
     records, review_summary = review_fitted_dialogue(records, references, plan, config, output)
-    assembly_request = output / "assembly_request.json"
-    write_json(assembly_request, {"records": records, "references": references, "plan": plan,
-                                  "config": asdict(config), "output": str(output)})
-    call_function(sys.executable, "stages.speech.run", "assemble_worker", {"request_path": str(assembly_request)})
-    result = json.loads((output / "assembly_result.json").read_text())
+    result = assemble_speech(records, references, plan, config, output)
     result["translation_review"] = review_summary
     result["human_review_required"] = bool(review_summary["source_issues"])
     write_json(output / "dialogue.json", result)

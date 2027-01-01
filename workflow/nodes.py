@@ -1,6 +1,7 @@
 """Stage adapters with stable typed ports for the video-dubbing canvas."""
 
 from runtime.config import tbdub_endpoints
+from stages.postprocess.intervals import lip_report
 from runtime.languages import DUBBING_LANGUAGES, SOURCE_LANGUAGES
 from workflow.edits import edit_dialogue, edit_faces, edit_translations
 from workflow.engine import read_json, write_json
@@ -207,7 +208,7 @@ class TTS(Node):
     def execute(self, context, inputs, parameters):
         context.call("speech", "workflow.speech", "synthesize_stage", translation=inputs["translation"],
                      source_manifest=inputs["audio"], output_dir=context.directory, config=context.config,
-                     seed=parameters["seed"], takes=parameters["takes"])
+                     workflow_dir=context.workflow_dir, seed=parameters["seed"], takes=parameters["takes"])
         return {"dialogue": str(context.directory / "dialogue.json")}
 
 
@@ -257,7 +258,8 @@ class TBDub(Node):
 
     def execute(self, context, inputs, parameters):
         context.call("video", "stages.lipsync.run", plan=inputs["plan"], output_dir=context.directory,
-                     server_url=tbdub_endpoints(context.config))
+                     server_url=tbdub_endpoints(context.config),
+                     cache=context.workflow_dir / "lip_segments" if context.workflow_dir else None)
         return {"render": str(context.directory / "render_manifest.json")}
 
 
@@ -275,4 +277,12 @@ class Compose(Node):
         comparison = context.directory / "comparison.mp4" if parameters["comparison"] else None
         context.call("video", "stages.postprocess.run", plan=inputs["plan"], manifest=inputs["render"], output=video,
                      comparison=comparison)
-        return {"video": str(video), "report": str(video.with_suffix(".json"))}
+        path = video.with_suffix(".json")
+        result, plan = read_json(path), read_json(inputs["plan"])
+        lines = read_json(plan["dialogue"])["utterances"]
+        cues = [r for r in lines if r.get("status") == "translated"]
+        result["lipsync_report"] = lip_report(result, plan, cues)
+        if "lines" in result["lipsync_report"]:
+            result["lipsync_report"]["lines"]["translated"] = len(cues)
+        write_json(path, result)
+        return {"video": str(video), "report": str(path)}

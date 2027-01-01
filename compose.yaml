@@ -2,6 +2,13 @@ services:
   lightdubber:
     build: .
     init: true
+    environment:
+      DUB_LOW_VRAM: ${DUB_LOW_VRAM:-0}
+      DUB_DOWNLOAD_WORKERS: ${DUB_DOWNLOAD_WORKERS:-2}
+      DUB_DOWNLOAD_RETRIES: ${DUB_DOWNLOAD_RETRIES:-3}
+      DUB_MODEL_MIRROR: ${DUB_MODEL_MIRROR:-}
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+      DUB_REUSE_TRANSLATOR: ${DUB_REUSE_TRANSLATOR:-1}
     shm_size: 8gb
     ports:
       - "127.0.0.1:${WEB_PORT:-18320}:18320"

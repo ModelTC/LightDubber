@@ -3,6 +3,12 @@
 !main.py
 !requirements-*.txt
 !config.example.json
+!examples/dialogue.mp4
+!docs/demos/counter.en.mp4
+!docs/demos/interview.zh.mp4
+!docs/demos/cake.en.jpg
+!docs/demos/counter.es.jpg
+!docs/demos/interview.en.jpg
 !configs/
 !runtime/
 !scripts/
@@ -17,5 +23,6 @@
 **/.venv*/
 **/.env*
 **/*.log
+**/*.task.json
 **/*.key
 **/*.pem

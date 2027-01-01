@@ -235,11 +235,16 @@ def edit_translations(document, edits):
     result = deepcopy(document)
     rows = {row["id"]: row for row in result["utterances"]}
     for edit in edits:
-        if not isinstance(edit, dict) or set(edit) != {"id", "target_text"}:
-            raise ValueError("Translation edits contain id and target_text")
+        if not isinstance(edit, dict) or set(edit) - {"take"} != {"id", "target_text"}:
+            raise ValueError("Translation edits require id and target_text, with an optional take")
         if edit["id"] not in rows or not isinstance(edit["target_text"], str) or not edit["target_text"].strip():
             raise ValueError("Provide an existing dialogue ID and non-empty translated text")
         row = rows[edit["id"]]
+        take = edit.get("take", 0)
+        if type(take) is not int or not 0 <= take <= 2**31 - 1:
+            raise ValueError("Invalid voice take")
+        if take:
+            row["tts_seed_index"] = row.get("tts_seed_index", 0) + take
         row.update(target_text=edit["target_text"], translation_ready=True, translation_source="human",
                    translation_review="human_edit", manual_translation=True,
                    status="pending", requires_translation=True)

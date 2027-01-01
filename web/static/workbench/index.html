@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>视频翻译 · LightDubber</title>
+  <link rel="icon" href="/static/lightdubber-icon.svg">
+  <link rel="stylesheet" href="/static/workbench/style.css">
+  <script type="module" src="/static/workbench/app.js"></script>
+</head>
+<body>
+  <aside id="nav" aria-label="项目栏">
+    <div class="brand"><img src="/static/lightdubber-icon.svg" alt="" width="34" height="32">LightDubber
+      <button class="ico" data-act="collapse" title="收起项目栏" aria-label="收起项目栏"></button>
+    </div>
+    <button class="new" data-act="new"><span data-i="plus"></span>新建翻译</button>
+    <nav>
+      <section id="history" hidden><h2>最近项目</h2><div></div></section>
+      <section id="examples"><h2>示例视频</h2><div></div></section>
+    </nav>
+    <div class="sidebar-end">
+      <button id="manage-open" class="quiet" disabled aria-haspopup="dialog"><span data-i="film"></span>项目管理</button>
+      <button id="status" title="翻配与口型设置" aria-haspopup="dialog" disabled><i></i><span>正在连接</span><span data-i="settings"></span></button>
+    </div>
+  </aside>
+  <div class="scrim" data-act="collapse"></div>
+  <div class="workspace">
+    <header>
+      <button class="ico" id="expand" data-act="collapse" aria-label="显示项目栏" title="显示项目栏"></button>
+      <div class="bread" id="bread">视频翻译</div>
+      <div class="top-actions" id="actions"></div>
+      <button class="help quiet" data-act="help" aria-label="使用帮助"><span data-i="help"></span><span>使用帮助</span></button>
+    </header>
+    <main id="main" aria-label="视频翻译"><div class="loading" aria-label="正在加载"></div></main>
+  </div>
+  <input type="file" id="upload" accept=".mp4,.mov,.mkv,.webm,.avi,.m4v" hidden>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="help">
+    <form method="dialog"><h2>使用帮助</h2><button class="ico" aria-label="关闭" data-i="close"></button></form>
+    <h3>怎么翻译视频？</h3>
+    <p>上传视频或选择示例，再选目标语言。点击「直接翻译」可生成成片。每次翻译一种语言，在最近项目里可以查看进度。</p>
+    <h3>怎么修改其中一句？</h3>
+    <p>选择「配音并同步口型」，点击「先校对译文」。本地翻配可以逐句修改和试听。Seed Audio 按整段译文重新配音，提交前会重新询价。LightDubber Pro 可试听和导出字幕，暂不支持改稿重配。</p>
+    <h3>怎么切换到云端？</h3>
+    <p>点击侧栏底部的设置，连接 LightX2V API Key。每次翻译前都可以单独选择翻配和口型服务。</p>
+    <section id="local-help">
+      <h3>我已有配音，只想对口型</h3>
+      <p>在<a href="/classic" target="_blank" rel="noopener">原工作台</a>选择「视频对口型」，上传视频和配音。</p>
+    </section>
+  </dialog>
+  <dialog id="manage" aria-labelledby="manage-title">
+    <form method="dialog"><h2 id="manage-title">项目管理</h2><button class="ico" aria-label="关闭" data-i="close"></button></form>
+    <section id="cli" hidden>
+      <h3>导入命令行项目</h3>
+      <p>在原部署目录运行 <code>./lightdubber import 成片路径</code>，将一次性导入码粘贴到下方。导入后，项目仅在当前浏览器可见。</p>
+      <form id="receive"><input id="import-code" aria-label="导入码" placeholder="导入码，10 分钟内有效" autocomplete="off" required><button class="primary">导入</button></form>
+      <p>旧版本没有导入码，可<label class="text" for="archive">上传成片</label>，仅供播放和下载。</p>
+      <input id="archive" type="file" accept=".mp4,.mov,.mkv,.webm,.avi,.m4v" hidden>
+    </section>
+    <p id="manage-error" role="alert" hidden></p>
+    <div class="dialog-title"><h3>本地存储</h3><small id="remaining"></small></div>
+    <div id="stored"></div>
+  </dialog>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="settings-form" autocomplete="off">
+      <div class="dialog-title"><h2 id="settings-title">翻配与口型</h2><button type="button" class="ico" aria-label="关闭" data-i="close"></button></div>
+      <fieldset>
+        <legend>翻译与配音</legend>
+        <div id="dub"></div>
+      </fieldset>
+      <fieldset>
+        <legend>口型同步 <span>TBDub</span></legend>
+        <div id="lipsync"></div>
+      </fieldset>
+      <div class="dialog-title route-info">
+        <small id="route-help" aria-live="polite"></small>
+        <button type="button" class="text" id="show-key" aria-controls="account">连接云端</button>
+      </div>
+      <div id="account" hidden>
+        <div class="dialog-title"><label for="api-key">LightX2V API Key</label><a href="https://x2v.light-ai.top/api-keys" target="_blank" rel="noopener noreferrer">获取 API Key</a></div>
+        <input type="password" id="api-key" placeholder="粘贴 API Key" aria-describedby="key-help" autocomplete="off" maxlength="512" spellcheck="false">
+        <small id="key-help">密钥仅保存在内存中。重启服务或闲置 8 小时后需重连。</small>
+      </div>
+      <div id="connected" hidden><span>已连接 LightX2V</span><button class="text" type="button" id="forget">断开连接</button></div>
+      <div id="settings-error" role="alert" hidden></div>
+      <div class="dialog-title settings-footer">
+        <label id="remember" class="toggle"><input type="checkbox">设为新项目默认选项</label>
+        <button class="primary" id="apply">保存设置</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="quote" aria-labelledby="quote-title">
+    <form method="dialog"><h2 id="quote-title">确认使用云端服务</h2><button class="ico" aria-label="关闭" data-i="close"></button></form>
+    <p id="quote-copy"></p>
+    <div class="amount">预估费用<strong></strong></div>
+    <form method="dialog" class="buttons"><button class="secondary">取消</button><button class="primary" value="confirm">确认提交</button></form>
+  </dialog>
+</body>
+</html>

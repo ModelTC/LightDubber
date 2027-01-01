@@ -27,6 +27,7 @@ class WorkflowInput(BaseModel):
 class RunInput(BaseModel):
     target: str | None = None
     revision: int | None = None
+    check_language: bool = False
 
 
 class StudioRoutes:
@@ -39,6 +40,7 @@ class StudioRoutes:
         self.router.add_api_route("/workflows/{workflow_id}", self.get, methods=["GET"])
         self.router.add_api_route("/workflows/{workflow_id}", self.save, methods=["PUT"])
         self.router.add_api_route("/workflows/{workflow_id}/run", self.run, methods=["POST"], status_code=202)
+        self.router.add_api_route("/workflows/{workflow_id}/versions", self.versions, methods=["GET"])
         self.router.add_api_route("/workflows/{workflow_id}/runs/{run_id}", self.state, methods=["GET"])
         self.router.add_api_route("/workflows/{workflow_id}/runs/{run_id}/graph", self.run_graph, methods=["GET"])
         self.router.add_api_route(
@@ -99,6 +101,10 @@ class StudioRoutes:
 
     def run(self, workflow_id: str, body: RunInput, request: Request):
         owner = self.owner(request, True)
+        run_id = self.start(workflow_id, body, owner)
+        return self.state(workflow_id, run_id, request)
+
+    def start(self, workflow_id, body, owner):
         workflow = self.store.get(workflow_id, owner)
         if body.revision is not None and body.revision != workflow["revision"]:
             raise HTTPException(409, "工作流已被其他窗口修改，请重新加载后运行")
@@ -114,6 +120,7 @@ class StudioRoutes:
                 {
                     "graph": workflow["graph"],
                     "target": body.target,
+                    "check_language": body.check_language and body.target == "mix",
                     "sources": sources,
                     "cache_directory": str(self.store.directory(workflow_id)),
                     "config": config,
@@ -124,7 +131,26 @@ class StudioRoutes:
             self.store.fail_preparation(run_id)
             raise
         self.queue.wakeup.set()
-        return self.state(workflow_id, run_id, request)
+        return run_id
+
+    def versions(self, workflow_id: str, request: Request):
+        self.store.get(workflow_id, self.owner(request))
+        with self.store.uploads.connection() as db:
+            rows = db.execute("""SELECT id, revision, updated_at FROM workflow_runs
+                                 WHERE workflow_id=? AND status='succeeded' AND (target IS NULL OR target='compose')
+                                 ORDER BY created_at DESC""", (workflow_id,)).fetchall()
+        seen, versions = set(), []
+        for row in rows:
+            try:
+                artifacts = RunArtifacts(self.store, workflow_id, row["id"])
+                node = artifacts.snapshot().get("nodes", {}).get("compose", {})
+                video = artifacts.register(node.get("outputs", {}).get("video"))
+                if video and video["id"] not in seen:
+                    seen.add(video["id"])
+                    versions.append(dict(row, url=video["url"]))
+            except (OSError, ValueError):
+                continue
+        return versions
 
     def state(self, workflow_id: str, run_id: str, request: Request):
         row = self.store.run(workflow_id, run_id, self.owner(request))

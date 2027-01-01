@@ -29,6 +29,7 @@ GPU_CALLS = {
     ("stages.speakers.run", "run_stage"),
     ("stages.speakers.identity", "run_stage"),
     ("stages.separation.run", "run_stage"),
+    ("stages.separation.run", "refine_stage"),
     ("stages.speech.model", "qwen_worker"),
     ("stages.speech.run", "assemble_worker"),
 }
@@ -84,7 +85,12 @@ class StageClient:
         if (call.module, call.function) in GPU_CALLS:
             StageClient(self.name, log_path).call(python, call)
         else:
-            staged = os.getenv("DUB_STAGED") == "1" and call.module in ("stages.speech.run", "stages.lipsync.run")
+            # Studio splits translation and TTS. Let the pool park the translator
+            # at the handoff. RunQueue also unloads on early exit or cancellation.
+            staged = os.getenv("DUB_STAGED") == "1" and (
+                call.module in ("stages.speech.run", "stages.lipsync.run")
+                or (call.module, call.function) == ("workflow.speech", "synthesize_stage")
+            )
             client = StageClient(self.name, log_path)
             try:
                 if staged and call.module == "stages.lipsync.run":

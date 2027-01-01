@@ -129,15 +129,32 @@ def dialogue_review_prompts(payload):
     )
     system += f"\nTarget language: {language_name(payload['target_language'])}."
     dialogue = []
-    for row in payload["dialogue"]:
-        item = {key: value for key, value in row.items()
-                if key not in {"source_segments", "translated_segments", "segment_layout"}}
+    rows = payload["dialogue"]
+
+    def interrupted(i):
+        return (i + 1 < len(rows) and rows[i]["speaker_id"] != rows[i + 1]["speaker_id"]
+                and rows[i]["translated_segments"][-1].endswith(("...", "…", "—")))
+
+    for i, row in enumerate(rows):
+        fields = ("id", "speaker_id", "person_id", "editable", "source_language", "available_seconds")
+        item = {key: row[key] for key in fields if key in row}
+        if interrupted(i):
+            item["turn"] = "The next speaker cuts in. The draft trails off. Check if any words were actually omitted."
+        elif i and interrupted(i - 1):
+            item["turn"] = "An interjection by a different speaker. Preserve its tone."
         item["segments"] = [{"segment_index": index, "source": source, "translation": target}
                             for index, (source, target) in enumerate(zip(row["source_segments"],
                                                                          row["translated_segments"]))]
         dialogue.append(item)
     prompt = ("Review the complete dialogue below as one conversation.\n"
               + json.dumps({**payload, "dialogue": dialogue}, ensure_ascii=False))
+    prompt += (
+        "\n仅根据说话人这一句实际说出的内容校对。标点由语音识别自动生成，句号不代表话已说完。"
+        "多人对话中，故意说半句、插话、反问和讽刺都是正常表达。不要将反问改成询问信息。"
+        "如果原文和译文都没说完，保留译文中的省略号，不能从前后文推测并补上人名或代词。"
+        "原文里明确出现的信息被漏掉才算漏译。修改前确认能在该句原文中找到对应词语。"
+        '无误时返回 {"edits":[],"source_issues":[]}。'
+    )
     return prompt, system
 
 

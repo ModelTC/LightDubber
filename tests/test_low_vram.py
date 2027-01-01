@@ -45,6 +45,18 @@ class LowVramTests(unittest.TestCase):
             StageClient("test").execute("python", request, Path(directory) / "render.log", {})
         self.assertEqual(activate.call_args_list, [call("render"), call("idle")])
 
+    @patch.dict(os.environ, DUB_STAGED="1")
+    @patch("runtime.scheduler.execute_stage")
+    @patch.object(StageClient, "activate")
+    def test_studio_keeps_translation_until_synthesis(self, activate, execute):
+        with tempfile.TemporaryDirectory() as directory:
+            client = StageClient("test")
+            log = Path(directory) / "speech.log"
+            client.execute("python", FunctionCall("workflow.speech", "translate_stage", {}), log, {})
+            activate.assert_not_called()
+            client.execute("python", FunctionCall("workflow.speech", "synthesize_stage", {}), log, {})
+            activate.assert_called_once_with("idle")
+
     def test_startup_failure_preserves_service_error(self):
         with patch.object(StageClient, "call", return_value=Mock(returncode=1, stderr="translation startup timed out")):
             with self.assertRaisesRegex(RuntimeError, "translation startup timed out"):

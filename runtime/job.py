@@ -8,6 +8,7 @@ from time import perf_counter
 from pathlib import Path
 
 from runtime.config import ROOT, normalize_config
+from runtime.progress import publish
 from runtime.environment import native_environment
 from runtime.paths import JobInputs, JobPaths
 from runtime.utils import file_signature, read_json, write_json
@@ -82,6 +83,8 @@ class Job:
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(self.config["gpu"]) if gpu else "",
                "OMP_NUM_THREADS": "8", "OPENBLAS_NUM_THREADS": "8", "TOKENIZERS_PARALLELISM": "false"}
         log.parent.mkdir(parents=True, exist_ok=True)
+        env["DUB_STAGE_LOG"] = str(log)
+        publish(name, log=log)
         print(f"Running {name}: {log}", flush=True)
         started = perf_counter()
         try:

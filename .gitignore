@@ -12,6 +12,7 @@
 /assets/
 /config.json
 /config.local.json
+*.task.json
 run.json
 plan.json
 native_plan.json
@@ -65,6 +66,16 @@ __pycache__/
 !/docs/assets/lightdubber-logo-v3-dark.png
 !/docs/assets/lightdubber-logo-v3.png
 !/examples/dialogue.mp4
+!/docs/assets/workbench-choose.png
+!/docs/assets/workbench-export.png
+!/docs/assets/workbench-home.png
+!/docs/assets/workbench-import.png
+!/docs/assets/workbench-preview.png
+!/docs/assets/workbench-quote.png
+!/docs/assets/workbench-review.png
+!/docs/assets/workbench-settings.png
+!/docs/assets/workbench.webp
+!/docs/demos/workbench.mp4
 !/docs/demos/cake.compare.mp4
 !/docs/demos/cake.compare.jpg
 !/docs/demos/cake.edit.en.mp4
@@ -107,6 +118,10 @@ __pycache__/
 !/docs/demos/stage.en.mp4
 !/docs/demos/stage.zh.mp4
 !/docs/demos/studio.mp4
+!/docs/demos/interview-cover.jpg
+!/docs/demos/podcast-cover.jpg
+!/docs/demos/review-cover.jpg
+!/docs/demos/lipsync-cover.jpg
 
 # Credentials belong in local auth tools, never in this repository.
 .env

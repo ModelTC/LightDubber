@@ -1271,7 +1271,7 @@ h1 span {
   flex-wrap: wrap;
   gap: 8px;
 }
-.result-downloads a {
+.result-downloads :is(a, button) {
   border: 1px solid #dfe7d6;
   border-radius: 6px;
   padding: 8px 11px;
@@ -1707,7 +1707,7 @@ dialog::backdrop {
     font-size: 9px;
     gap: 8px 13px;
   }
-  .result-downloads a {
+  .result-downloads :is(a, button) {
     padding: 8px;
     font-size: 8px;
   }

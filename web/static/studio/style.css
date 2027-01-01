@@ -746,6 +746,19 @@ p {
   background: #334534;
   z-index: 4;
 }
+#run-detail:not(:empty) {
+  position: absolute;
+  bottom: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: #19211dee;
+  color: #bcc8bf;
+  pointer-events: none;
+}
 .run-progress > div {
   height: 100%;
   background: var(--accent);

@@ -21,15 +21,34 @@ class DownloadInterrupted(RuntimeError):
     pass
 
 
+class PriceChanged(RuntimeError):
+    def __init__(self, credits):
+        super().__init__("The current price exceeds the approved estimate")
+        self.credits = credits
+
+
+class CloudTaskFailed(RuntimeError):
+    def __init__(self, task, message):
+        super().__init__(message)
+        self.timed_out = any("timeout" in str(row.get("fail_msg", "")).lower()
+                             for row in task.get("subtasks") or [] if isinstance(row, dict))
+
+
+class ApiError(RuntimeError):
+    def __init__(self, path, status, message):
+        super().__init__(f"{path} returned HTTP {status}: {str(message)[:240]}")
+        self.status = status
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
 
 
 def probe(path, kind):
-    result = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+    result = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
                              "stream=codec_type,width,height,start_time,duration:format=duration",
-                             "-of", "json", str(path.resolve())], capture_output=True, check=True)
+                             "-of", "json", str(path.resolve())], capture_output=True, timeout=30, check=True)
     data = json.loads(result.stdout)
     streams = [s for s in data["streams"] if s["codec_type"] in ("video", "audio")]
     name = "video" if kind == "v" else "audio"
@@ -57,14 +76,15 @@ def write_json(path, data):
 
 
 class Client:
-    def __init__(self, base=None):
+    def __init__(self, base=None, *, api_key=None, download_cache=None):
+        self.download_cache = download_cache
         self.base = (base or os.getenv("LIGHTX2V_API_URL") or "https://x2v.light-ai.top").rstrip("/")
         url = urlsplit(self.base)
         if not url.hostname or url.username or url.password or url.query or url.fragment or not (
             url.scheme == "https" or url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
         ):
             raise ValueError("Use an HTTPS API address or a loopback test server")
-        self.key = os.getenv("LIGHTX2V_API_KEY")
+        self.key = os.getenv("LIGHTX2V_API_KEY") if api_key is None else api_key
         if not self.key:
             raise ValueError("Set LIGHTX2V_API_KEY for the selected cloud step")
         self.http = build_opener(NoRedirect())
@@ -91,7 +111,7 @@ class Client:
                     message = json.loads(exc.read(8192)).get("message", "")
                 except (ValueError, AttributeError):
                     message = ""
-                raise RuntimeError(f"{path} returned HTTP {exc.code}: {str(message)[:240]}") from None
+                raise ApiError(path, exc.code, message) from None
             except (OSError, HTTPException):
                 if body is not None or delay == delays[-1]:
                     raise
@@ -117,7 +137,7 @@ class Client:
                 if task_id:
                     root = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state"))
                     identity = json.dumps([self.base, task_id, target.name, size])
-                    cache = root / "lightdubber/downloads" / hashlib.sha256(identity.encode()).hexdigest()
+                    cache = (self.download_cache or root / "lightdubber/downloads") / hashlib.sha256(identity.encode()).hexdigest()
                     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
                 stride = (size + 3) // 4
 
@@ -173,7 +193,7 @@ class Client:
                 exc.close()
                 if exc.code == 401:
                     raise DownloadInterrupted(f"Expired download link for {name}. Rerun to resume.") from None
-                if exc.code not in (429, 502, 503, 504):
+                if exc.code not in (429, 500, 502, 503, 504):
                     raise RuntimeError(f"HTTP {exc.code} downloading {name}") from None
             except (OSError, HTTPException):
                 if stop is None:
@@ -187,16 +207,17 @@ class Client:
 
     def quote(self, params, video, audio=None):
         task, model = params["task"], params["model_cls"]
+        name = {"LightDubber": "LightDubber Pro", "SeedAudioDub": "Seed Audio 1.5"}.get(model, model)
         specs = self.call("model/specs", task=task, model_cls=model)["specs"]
         fields = next((s["parameters"] for s in specs if s["model_cls"] == model), {})
         if "include" not in fields or task == "dub" and "output_type" not in fields:
-            raise ValueError(f"This endpoint does not support the requested {model} delivery")
+            raise ValueError(f"This endpoint does not support the requested {name} delivery")
         meta = {"video": probe(video, "v")}
         if task == "s2v":
             meta["audio_seconds"] = probe(audio, "a") if audio else meta["video"]["duration_seconds"]
         quote = self.call("billing/quote", {**params, "input_meta": meta})
         credits = quote["quoted_credits"]
-        print(f"{model}: {credits} credits (estimate)", flush=True)
+        print(f"{name}: {credits} credits (estimate)", flush=True)
         return credits
 
     def recover(self, state, receipt):
@@ -216,7 +237,8 @@ class Client:
         self.call("task/cancel", {"task_id": task_id})
         print(f"Cancellation requested for {task_id}")
 
-    def run(self, params, media, receipt, *, yes=False, retry_failed=False, timeout=14400, local_target=None):
+    def run(self, params, media, receipt, *, yes=False, retry_failed=False, timeout=14400, local_target=None,
+            max_credits=None, cancel=None, on_status=None, require_receipt=False):
         from scripts.weights import sha256
 
         inputs = {k: sha256(v) for k, v in media.items()}
@@ -233,14 +255,25 @@ class Client:
             if retry_failed:
                 if not yes or self.call("task/query", task_id=task_id)["status"] != "FAILED":
                     raise ValueError("Only a failed task can be retried with --yes")
+                if max_credits is not None:
+                    credits = self.quote(params, media["input_video"], media.get("input_audio"))
+                    if credits > max_credits:
+                        raise PriceChanged(credits)
+                if cancel and cancel.is_set():
+                    raise InterruptedError("Retry canceled")
+                # If the response is lost, poll this task before offering another paid retry.
+                state.pop("status", None)
+                write_json(receipt, state)
                 self.call("task/resume", {"task_id": task_id})
         else:
-            if retry_failed:
-                raise ValueError("A saved receipt is required for retry")
+            if retry_failed or require_receipt:
+                raise ValueError("A saved receipt is required to resume")
             print("Cloud inputs: " + ", ".join([*media, *[k for k in ("input_subtitles", "dubbing_config") if k in params]]))
             credits = self.quote(params, media["input_video"], media.get("input_audio"))
             if not yes:
                 raise ValueError("Rerun with --yes to upload media and use credits")
+            if max_credits is not None and credits > max_credits:
+                raise PriceChanged(credits)
             state = {"api_url": self.base, "digest": digest, "key": uuid.uuid4().hex, "quoted_credits": credits}
             if local_target:
                 state["local_target"] = local_target
@@ -250,27 +283,42 @@ class Client:
                 if hashlib.sha256(raw).hexdigest() != inputs[field]:
                     raise ValueError(f"{file} changed during quoting")
                 body[field] = {"type": "base64", "data": base64.b64encode(raw).decode("ascii")}
+                del raw
             receipt.parent.mkdir(parents=True, exist_ok=True)
+            if cancel and cancel.is_set():
+                raise InterruptedError("Submission canceled")
             with receipt.open("x") as handle:
                 json.dump(state, handle)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if on_status:
+                on_status("SUBMITTING")
             accepted = self.call("task/submit", body, key=state["key"])
+            del body
             state["task_id"] = accepted["task_id"]
         write_json(receipt, state)
         print(f"Task {state['task_id']} · receipt {receipt}", flush=True)
         deadline = time.monotonic() + timeout
+        previous = None
         while time.monotonic() < deadline:
+            if cancel and cancel.is_set():
+                self.cancel(receipt)
+                cancel = None
             task = self.call("task/query", task_id=state["task_id"])
             status = task["status"]
             if status != state.get("status"):
                 print(status, flush=True)
                 state["status"] = status
                 write_json(receipt, state)
+            if on_status and status != previous:
+                on_status(status)
+                previous = status
             if status == "SUCCEED":
                 return task
-            if status in ("CANCEL", "FAILED", "REJECT"):
+            if status == "CANCEL":
+                raise InterruptedError("Cloud task canceled")
+            if status in ("FAILED", "REJECT"):
                 hint = " Retry with --retry-failed --yes using the same receipt." if status == "FAILED" else ""
-                raise RuntimeError(f"Task {state['task_id']} ended with {status}.{hint}")
+                raise CloudTaskFailed(task, f"Task {state['task_id']} ended with {status}.{hint}")
             time.sleep(3)
         raise TimeoutError("Task is still running. Rerun the same command to resume polling.")

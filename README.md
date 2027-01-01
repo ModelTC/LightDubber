@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#demo"><strong>Demos</strong></a> ·
+  <a href="#workbench"><strong>Workbench</strong></a> ·
   <a href="#quick-start"><strong>Quick start</strong></a> ·
   <a href="docs/installation.md"><strong>Install</strong></a> ·
   <a href="docs/dubbing-api.md"><strong>API</strong></a> ·
@@ -32,14 +33,14 @@ LightDubber isolates the dialogue, matches each speaker’s new lines to the ori
 
 ## Install
 
-Follow the [Linux](docs/installation.md#native) or [Docker](docs/installation.md#local) guide. Allow 150 GB of free disk space.
+Follow the [Linux](docs/installation.md#native) or [Docker](docs/installation.md#local) guide. Allow 150 GB of free disk space. [Instructions for a coding agent](docs/agent-setup.md)
 
 <details>
 <summary>Ask Claude Code or Codex to install LightDubber and dub a sample clip</summary>
 
 ```text
 Install https://github.com/ModelTC/LightDubber/tree/codex/local-quickstart
-Follow docs/installation.md. Check disk space and pick an idle GPU.
+Follow docs/agent-setup.md. Check disk space and pick an idle GPU.
 Start in local low VRAM mode and dub examples/dialogue.mp4 into English.
 Check the video, audio and lip sync report. Tell me where to find the result.
 ```
@@ -52,9 +53,9 @@ Check the video, audio and lip sync report. Tell me where to find the result.
 
 Unmute the videos to compare the original voices with the dubs.
 
-### Short drama
+### Short drama · Three languages, all local
 
-“I’m still in it.” “Sorry, I thought you were a mannequin.” All three dubs ran locally. We edited the Chinese and Japanese scripts and kept the first Spanish draft.
+We dubbed the same scene into Chinese, Japanese and Spanish. We revised the Chinese and Japanese scripts and used the first Spanish draft.
 
 <table>
 <tr>
@@ -88,9 +89,9 @@ https://github.com/user-attachments/assets/b9d27969-1b5d-4fca-b6a7-3b1eacf62051
 </tr>
 </table>
 
-### Animated drama
+### Animated drama · Local, hybrid and cloud
 
-Zhixia or Summer? Listen at 00:17. The hybrid dub uses Seed Audio with a glossary and local lip sync. You’ll hear Summer there and Zhixia in the cloud dub.
+Compare three English dubs of the same scene. At 00:17, the hybrid version uses “Summer” from a glossary. The cloud version uses “Zhixia” without a glossary. At 00:20, listen for the interruption.
 
 <table>
 <tr>
@@ -101,9 +102,9 @@ https://github.com/user-attachments/assets/c0ab5496-4615-4564-91bf-36863784970b
 </td>
 </tr>
 <tr>
-<th width="33.33%">Local</th>
-<th width="33.33%">Hybrid · Seed Audio</th>
-<th width="33.33%">Cloud · Seed Audio</th>
+<td width="33.33%" align="center"><strong>Local</strong><br>Local dubbing<br>Local lip sync</td>
+<td width="33.33%" align="center"><strong>Hybrid</strong><br>Seed Audio dubbing<br>Local lip sync</td>
+<td width="33.33%" align="center"><strong>Cloud</strong><br>Seed Audio dubbing<br>Hosted TBDub lip sync</td>
 </tr>
 <tr>
 <td valign="bottom" align="center">
@@ -123,36 +124,6 @@ https://github.com/user-attachments/assets/96c9d8a8-2ba1-4e76-a58e-4591c1329ae4
 </td>
 </tr>
 </table>
-
-<details>
-<summary>20 seconds · Four takes on the same comeback</summary>
-
-Original, local draft, revised dub and Seed Audio. Five seconds each.
-
-https://github.com/user-attachments/assets/ecda0ef5-c3ed-4f9b-850c-1255faa4eafa
-
-We changed two lines in the [local editor](docs/installation.md#studio). One speaker trails off at “Oh, so it was for…” and the other cuts in with “Got nothing better to do?” instead of “You’re so free.”
-
-<table>
-<tr>
-<td width="50%" valign="top" align="center"><strong>Local draft</strong>
-
-https://github.com/user-attachments/assets/c8c744d4-6309-4768-a95d-35e06951d5bb
-
-</td>
-<td width="50%" valign="top" align="center"><strong>After review</strong>
-
-https://github.com/user-attachments/assets/622a5687-2e2d-4476-80eb-ddb4dd8221c2
-
-</td>
-</tr>
-</table>
-
-<strong>Editing the two lines</strong>
-
-https://github.com/user-attachments/assets/54098526-7bec-473c-be10-b04529da2a07
-
-</details>
 
 ### E-commerce product demo
 
@@ -177,101 +148,40 @@ https://github.com/user-attachments/assets/39375c15-d246-4ab3-b1b8-3c1d51bfc760
 </tr>
 </table>
 
-### Two-person interview
-
-Compare the three English versions at 00:21. In the middle clip, listen for “I said later. I’d still pick him.”
+### More demos
 
 <table>
 <tr>
-<td colspan="3" align="center"><strong>Original · Mandarin</strong>
-
-https://github.com/user-attachments/assets/5acfcb7d-564c-473a-862a-356a77b8d7a0
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.md#two-person-interview"><img src="docs/demos/interview-cover.jpg" alt="" /><br>Two-person interview</a>
 </td>
-</tr>
-<tr>
-<th width="33.33%">Automatic</th>
-<th width="33.33%">After review</th>
-<th width="33.33%">Lip sync only</th>
-</tr>
-<tr>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/06482b94-99ce-410f-9efb-3c6b877ab674
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.md#interview-close-up"><img src="docs/demos/podcast-cover.jpg" alt="" /><br>Interview close-up</a>
 </td>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/978a01b9-9411-4268-80be-41c4d3fa4dac
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.md#review"><img src="docs/demos/review-cover.jpg" alt="" /><br>Script review</a>
 </td>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/7538749f-c6af-4ce7-a64e-53ddfab7419e
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.md#lip-sync"><img src="docs/demos/lipsync-cover.jpg" alt="" /><br>Lip sync only</a>
 </td>
 </tr>
 </table>
 
-### Interview close-up
+[All demos and downloads](docs/demos/README.md) · [Run notes](docs/verification.md)
 
-An hour on the phone and they’re still folding the same towel. Listen for the pause before the punchline in each local dub.
+<a id="workbench"></a>
 
-<table>
-<tr>
-<td></td>
-<td align="center"><strong>Original · English</strong>
+## Review the dub in the workbench
 
-https://github.com/user-attachments/assets/290246f4-c5bc-4c27-8c6e-f823a9ab8772
+In this recording, an earlier version translated “你很闲？” as “You're so free.” In the scene, one classmate cuts the other off. We let the first line trail off at “Oh, so it was for...” and changed the reply to “Got nothing better to do?”
 
-</td>
-<td></td>
-</tr>
-<tr>
-<th width="33.33%">Chinese</th>
-<th width="33.33%">Japanese</th>
-<th width="33.33%">Spanish</th>
-</tr>
-<tr>
-<td valign="top" align="center">
+[![Editing the last two lines and redubbing them together in the workbench](docs/assets/workbench.webp)](docs/demos/workbench.mp4?raw=true)
 
-https://github.com/user-attachments/assets/385a613a-f89b-48b3-89c3-04e23c75117e
+[Watch the 29-second walkthrough with sound](docs/demos/workbench.mp4?raw=true) · [Step-by-step guide](docs/workbench.md)
 
-</td>
-<td valign="top" align="center">
-
-https://github.com/user-attachments/assets/4d31112f-d7fa-4782-940d-8d6709e6efb1
-
-</td>
-<td valign="top" align="center">
-
-https://github.com/user-attachments/assets/f1c2f492-832b-43a2-a5a2-7d641a570b76
-
-</td>
-</tr>
-</table>
-
-<details>
-<summary>Lip sync with an existing dub</summary>
-
-<table>
-<tr>
-<td width="50%" valign="top" align="center"><strong>Short drama · Spanish mix, local lip sync</strong>
-
-https://github.com/user-attachments/assets/1b4403b3-8679-4e14-8fdc-ac22ca7e449e
-
-</td>
-<td width="50%" valign="top" align="center"><strong>Animated drama · Local dub, cloud lip sync</strong>
-
-https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
-
-</td>
-</tr>
-</table>
-
-</details>
-
-[More clips and downloads](docs/demos/README.md) · [Run notes](docs/verification.md)
+- **Compare takes.** Pick a line on the timeline, then play the original and the dub in turn.
+- **Redub your edits.** Local dubbing updates just the lines you changed. You can also go straight to rendering and let the workbench update them for you.
+- **Export the video.** Once the dialogue sounds right, sync the lips and download the video and subtitles.
 
 <a id="quick-start"></a>
 
@@ -279,9 +189,14 @@ https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
 
 ## Quick start
 
-[Start the local service](docs/installation.md#native) and open the [workbench](http://127.0.0.1:18320/). Upload a video, choose a target language and click **开始翻译** (Start translation).
+[Start the service](docs/installation.md#native) and open the [workbench](http://127.0.0.1:18320/). Try the **漫剧配音** sample in the sidebar or upload a video. Pick a target language, then choose **直接翻译** (Translate) for a finished video or **先校对译文** (Review first) to listen before rendering.
 
-To use the command line, open a second terminal in the repository root. Both examples below run locally without an API key.
+You can [choose where to run dubbing and lip sync](docs/workbench.md#settings) separately. If you don’t have a GPU, [check model access and pricing with `--quote`](docs/dubbing-api.md#cloud) before you [start the CPU-only workbench](docs/installation.md#cloud).
+
+<details>
+<summary>Use the CLI to dub a video, make several language versions or call the API</summary>
+
+Open a second terminal in the repository root. The first two examples run locally without an API key.
 
 **Dub the animated scene from Mandarin into English**
 
@@ -289,7 +204,7 @@ To use the command line, open a second terminal in the repository root. Both exa
 ./lightdubber translate examples/dialogue.mp4 --to en
 ```
 
-The English dub is saved as `examples/dialogue.en.mp4`. The transcript, translation and any available SRT subtitles go in the same directory.
+The English dub is saved as `examples/dialogue.en.mp4`. The transcript, translation and any available SRT subtitles go in the same directory. [Import the CLI job](docs/workbench.md#import) to review it in the workbench.
 
 **Dub one video into several languages**
 
@@ -307,8 +222,10 @@ Look in `outputs/` for the three videos ending in `.zh.mp4`, `.ja.mp4` and `.es.
 
 Set your [LightX2V API key](docs/dubbing-api.md#cloud), then add the flags for your preferred setup to either command above. Use `--quote` to check the cost and replace it with `--yes` to submit the job.
 
-- **Dub in the cloud, sync lips locally.** Use `--dub seed --lipsync local` for Seed Audio. For hosted LightDubber, replace `--dub seed` with `--dub lightdubber-api`.
+- **Dub in the cloud, sync lips locally.** Use `--dub seed --lipsync local` for Seed Audio 1.5. For LightDubber Pro, replace `--dub seed` with `--dub lightdubber-api`.
 - **Dub locally, sync lips in the cloud.** Use `--dub local --lipsync api` to send the original video, finished mix and timed dialogue to TBDub.
+
+</details>
 
 <a id="usage"></a>
 
@@ -317,30 +234,45 @@ Set your [LightX2V API key](docs/dubbing-api.md#cloud), then add the flags for y
 - **Keep each character’s voice.** LightDubber identifies each speaker and mixes the new dialogue with the original music and ambience. Seed Audio can also preserve the timing of pauses and interruptions.
 - **Follow the speaker across cuts.** LightDubber syncs the lips of the person speaking on screen. If the speaker is off camera, obscured or hard to identify, it may leave the shot unchanged and replace only the dialogue.
 - **Keep names consistent across episodes.** Give Seed Audio one [glossary](docs/dubbing-api.md#review) for the whole season, including character names, places and terms specific to the series.
-- **Edit the dub line by line.** Revise the translation and preview the voices in the [local editor](docs/installation.md#studio). If you’ve already approved the script, give Seed Audio an SRT file in the target language.
+- **Edit the dub line by line.** Revise the translation and preview the voices in the [workbench](docs/workbench.md#review). If you’ve already approved the script, give Seed Audio an SRT file in the target language.
 - **Use a dub you already have.** [TBDub](docs/dubbing-api.md#mix) can sync lips using the original video with its audio intact and your finished mix. You don’t need subtitles or another translation pass.
+- **Bring your own models.** You can [configure translation and text-to-speech separately](docs/services.md#use-another-translation-provider) using OpenAI-compatible APIs.
 
 <a id="pipeline"></a>
 <a id="language-support"></a>
 
 ### Deployment options and languages
 
-You can run dubbing and lip sync on the same machine or split the work between your GPU and the cloud. The dubbing model determines which languages are available.
+When you run LightDubber locally, you can choose separate models for translation and speech synthesis. Seed Audio 1.5 and LightDubber Pro handle both in a single API call.
 
-| Setup | Dubbing | Lip sync | Languages and regional variants | API fees |
+| Dubbing option | Translation | Speech synthesis | Languages | When to use it |
 | --- | --- | --- | --- | --- |
-| [Local](docs/installation.md) | Local | Local | [10 languages](runtime/languages.py) | None |
-| [Hybrid](docs/dubbing-api.md#hybrid) | Cloud | Local | Seed Audio (30)<br>[LightDubber (83)](configs/fish_target_languages.json) | Translation and dubbing only |
-| [Hybrid](docs/dubbing-api.md#hybrid) | Local | Cloud (TBDub) | 10 languages | Lip sync only |
-| [Cloud](docs/dubbing-api.md#cloud) | Cloud | Cloud (TBDub) | Seed Audio (30)<br>[LightDubber (83)](configs/fish_target_languages.json) | Platform rates |
+| LightDubber (local) | Qwen3.5-9B | Qwen3-TTS | [10](runtime/languages.py) | Edit the script and redub just the lines you change. |
+| Seed Audio 1.5 | Cloud | Cloud | 30 | Dub scenes with several speakers. After edits, redub the full clip. |
+| LightDubber Pro | Cloud | Cloud | [83](configs/cloud_target_languages.json) | Dub in more languages, preview the audio and export subtitles. |
 
-With a fully local setup, your footage stays on your machine. Without a GPU, you can upload your video to [LightX2V Studio](https://x2v.light-ai.top/) or submit the entire job in [one API request](docs/dubbing-api.md#cloud).
+The table shows the default local models. The workbench refreshes the language counts when you connect to the cloud.
+
+**Choose lip sync separately.** With any of these options, you can run TBDub locally or in the cloud, or skip lip sync to keep the original footage.
+
+| Setup | Translation and dubbing | Lip sync | Peak GPU memory | API fees |
+| --- | --- | --- | ---: | --- |
+| [Local](docs/installation.md) | Local LightDubber | Local TBDub | 19.4 GiB | None |
+| [Hybrid](docs/dubbing-api.md#hybrid) | Seed Audio 1.5 or LightDubber Pro | Local TBDub | 12.4 GiB | Translation and dubbing only |
+| [Hybrid](docs/dubbing-api.md#hybrid) | Local LightDubber | Cloud TBDub | 19.4 GiB | Lip sync only |
+| [Cloud](docs/dubbing-api.md#cloud) | Seed Audio 1.5 or LightDubber Pro | Cloud TBDub | No local GPU needed | Platform rates |
+
+The figures above come from an [earlier comparison](docs/verification.md#low-vram) of the same [25-second clip](examples/dialogue.mp4) on one H200 in [low VRAM mode](docs/installation.md#low-vram). We used Seed Audio 1.5 for cloud dubbing. Local translation accounted for the peak, so offloading lip sync alone didn’t reduce it.
+
+With a fully local setup, your footage stays on your machine. If your account has access to video translation, you can use [the LightX2V web app](https://x2v.light-ai.top/) or submit the entire job in [one API request](docs/dubbing-api.md#cloud) without a local GPU.
 
 <a id="performance"></a>
 
 ### Local inference performance
 
-We dubbed this [25-second animated scene](examples/dialogue.mp4) from Mandarin to English on a single H200, one job at a time. Times include translation, dubbing and lip sync.
+Dubbing this [25-second scene](examples/dialogue.mp4) from Mandarin to English in low VRAM mode used about **19.5 GiB** on one H200. With the same translation prompts, the optimizations cut the first run from 587 to 423 seconds. We also tested the revised dialogue prompts on a fresh installation. The first run took **489 seconds**. A later run with a warm disk cache took **333 seconds** after a restart. [See timings by stage](docs/verification.md#first-run).
+
+The table below compares BF16 and FP8 on an earlier build. Times include translation, dubbing and lip sync.
 
 | Mode | Lip sync precision | Peak GPU memory | End-to-end time |
 | --- | --- | ---: | ---: |
@@ -349,13 +281,13 @@ We dubbed this [25-second animated scene](examples/dialogue.mp4) from Mandarin t
 | Low VRAM | FP8 (first conversion) | 19.43 GiB | 362.8 s |
 | Low VRAM | FP8 (cached weights) | **19.40 GiB** | 308.8 s |
 
-The first FP8 run also included a second pass to shorten and re-record one line. [Full benchmark results](docs/verification.md#low-vram)
+The first FP8 run also included a second pass to shorten and re-record one line. [Precision comparison](docs/verification.md#low-vram) · [Re-exporting after a one-line edit](docs/verification.md#re-export)
 
 On a 24 GB card such as the RTX 4090, try [low VRAM mode](docs/installation.md#low-vram). It uses FP8 for lip sync by default.
 
 ## Docs
 
-[Setup and troubleshooting](docs/installation.md) · [Edit dialogue](docs/installation.md#studio) · [API and quotes](docs/dubbing-api.md) · [Pipeline](docs/assets/lightdubber-pipeline-v2.png) · [Services and code](docs/services.md) · [Benchmarks](docs/verification.md)
+[Installation](docs/installation.md) · [Troubleshooting](docs/troubleshooting.md) · [Workbench guide](docs/workbench.md) · [API and quotes](docs/dubbing-api.md) · [Pipeline](docs/assets/lightdubber-pipeline-v2.png) · [Services and code](docs/services.md) · [Benchmarks](docs/verification.md)
 
 <a id="rights-and-credits"></a>
 

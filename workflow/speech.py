@@ -3,7 +3,7 @@
 from dataclasses import fields
 from pathlib import Path
 
-from workflow.engine import read_json, write_json
+from workflow.engine import digest, fingerprint, implementation_signature, read_json, write_json
 
 
 def speech_request(config, *, plan, speech_source, output_dir, target_language, seed=42):
@@ -38,16 +38,50 @@ def translate_stage(*, plan, source_manifest, output_dir, config, target_languag
     records = speaking_windows(source, waveform.mean(1), rate)
     pending = [row for row in records if row["status"] != "preserve_original"]
     translated = {row["id"]: row for row in translate(pending, records, request, output)}
+    if any(not (translated.get(row["id"], {}).get("target_text") or "").strip() for row in pending):
+        raise ValueError("部分台词没有译文，请重新翻译。")
     result = {"source_plan": str(plan), "source_manifest": str(source_manifest),
               "source_language": request.source_language, "target_language": target_language,
               "utterances": [translated.get(row["id"], row) for row in records]}
     write_json(output / "translation.json", result)
 
 
-def synthesize_stage(*, translation, source_manifest, output_dir, config, seed=42, takes=3):
+def line_cache(directory, document, source_manifest, config, seed, takes):
+    """A line depends on its own text and the shared source, voice and timing settings."""
+    from workflow.nodes import TTS
+
+    key = digest([implementation_signature(TTS), {k: config.get(k) for k in TTS.config_keys},
+                  seed, takes, document["target_language"], fingerprint(document["source_plan"]),
+                  fingerprint(source_manifest)])
+    root = Path(directory) / "voices" / key
+    return {row["id"]: root / (digest(row) + ".json") for row in document["utterances"]}
+
+
+def remember_lines(paths, dialogue):
+    for row in dialogue["utterances"]:
+        if row["status"] == "translated" and row["id"] in paths:
+            write_json(paths[row["id"]], {"row": row, "audio": fingerprint(row["tts_aligned_path"])})
+
+
+def cached_lines(paths):
+    result = {}
+    for key, path in paths.items():
+        try:
+            entry = read_json(path)
+            row = entry["row"]
+            audio = Path(row["tts_aligned_path"])
+            if row["id"] == key and row["status"] == "translated" and fingerprint(audio) == entry["audio"]:
+                result[key] = row
+        except (OSError, ValueError, KeyError, TypeError):
+            # Missing or damaged takes can be regenerated independently.
+            continue
+    return result
+
+
+def synthesize_stage(*, translation, source_manifest, output_dir, workflow_dir, config, seed=42, takes=3):
     import soundfile as sf
     from stages.speech.model import create_speech_model
-    from stages.speech.run import assemble, fit_dialogue, voice_references
+    from stages.speech.run import assemble_speech, fit_dialogue, voice_references
     from stages.speech.utils import loudness_references
 
     document, manifest = read_json(translation), read_json(source_manifest)
@@ -71,5 +105,9 @@ def synthesize_stage(*, translation, source_manifest, output_dir, config, seed=4
     missing = [row["id"] for row in pending if row["speaker_id"] not in references]
     if missing:
         raise ValueError(f"Assign a speaker with a clean voice reference in DialogueEdit: {', '.join(missing)}")
-    records = fit_dialogue(records, references, request, output, tts_takes=takes)
-    assemble(records, references, plan, request, output)
+    paths = line_cache(workflow_dir, document, source_manifest, config, seed, takes)
+    reused = cached_lines(paths)
+    pending = [row for row in records if row["id"] not in reused]
+    fitted = fit_dialogue(pending, references, request, output, tts_takes=takes)
+    dialogue = assemble_speech(fitted, references, plan, request, output, reused)
+    remember_lines({k: v for k, v in paths.items() if k not in reused}, dialogue)

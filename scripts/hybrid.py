@@ -30,21 +30,28 @@ def subtitle_file(path):
     return {"format": path.suffix.lower()[1:], "data": path.read_text(encoding="utf-8-sig")}
 
 
-def cloud_request(args):
-    if args.command == "lipsync" or args.dub == "local":
+def platform_request(dub, lipsync, target, output_type, include=()):
+    if dub == "local":
         return dict(task="s2v", model_cls="TBDub", stage="single_stage", include=["lipsync_report"])
-    model = "SeedAudioDub" if args.dub == "seed" else "LightDubber"
-    audio = args.output_type == "audio" or args.lipsync == "local"
-    include = list(args.include or ())
-    if args.lipsync == "local":
+    model = "SeedAudioDub" if dub == "seed" else "LightDubber"
+    audio = output_type == "audio" or lipsync == "local"
+    include = list(include or ())
+    if lipsync == "local":
         include = [key for key in include if key != "lipsync_report"]
         include.append("subtitles.jsonl")
-    if args.lipsync == "api":
+    if lipsync == "api":
         include.append("lipsync_report")
-    params = dict(task="dub", model_cls=model, stage="single_stage", target_language=args.to,
-                  output_type="audio" if audio else "video", sync_lips=args.lipsync == "api")
+    params = dict(task="dub", model_cls=model, stage="single_stage", target_language=target,
+                  output_type="audio" if audio else "video", sync_lips=lipsync == "api")
     if include:
         params["include"] = list(dict.fromkeys(include))
+    return params
+
+
+def cloud_request(args):
+    if args.command == "lipsync" or args.dub == "local":
+        return platform_request("local", "api", None, "video")
+    params = platform_request(args.dub, args.lipsync, args.to, args.output_type, args.include)
     config = json.loads(args.dubbing_config.read_text(encoding="utf-8")) if args.dubbing_config else {}
     if not isinstance(config, dict):
         raise ValueError("Dubbing configuration must be an object")
@@ -86,7 +93,15 @@ def local(args, python, port, *, audio=None, subtitles=None, audio_only=False, r
             receipt = cache / "lightdubber" / f"{key}.json"
         command.extend(["--request-id", key, "--receipt", receipt])
         env = {k: v for k, v in os.environ.items() if k != "LIGHTX2V_API_KEY"}
-        subprocess.run(command, env=env, check=True)
+        from scripts.projects import remember_job
+        try:
+            subprocess.run(command, env=env, check=True)
+        except subprocess.CalledProcessError as error:
+            # dub_video prints the server's error. Do not echo the entire child command.
+            raise RuntimeError(f"Local job failed (exit {error.returncode}).") from None
+        finally:
+            if not resume:
+                remember_job(receipt, output, port)
         result = json.loads(receipt.read_text())["result"]
         if result.get("translation_skipped"):
             print("Source language matches the target. Skipping lip sync.")
@@ -108,12 +123,13 @@ def check_report(report):
         raise RuntimeError("No lip movement was rendered. Check the saved report.")
 
 
-def download(client, task, params, output, receipt):
+def download(client, task, params, output, receipt, *, on_file=None):
     state = json.loads(receipt.read_text())
     files = state.setdefault("files", {})
     slots = task["outputs"]
     primary = params.get("output_type", "video")
-    for key in dict.fromkeys([primary, *params.get("include", [])]):
+    keys = dict.fromkeys([primary, *params.get("include", [])])
+    for index, key in enumerate(keys, 1):
         group, _, fmt = key.partition(".")
         file = slots.get(group)
         if fmt:
@@ -122,6 +138,9 @@ def download(client, task, params, output, receipt):
             raise RuntimeError("Missing task output: " + key)
         target = output_file(output, EXTENSIONS[key])
         if not (files.get(key) and target.is_file() and sha256(target) == files[key]):
+            if on_file:
+                on_file(key, index, len(keys))
+            print(f"Downloading {target.name} ({index}/{len(keys)})", flush=True)
             client.download(file, target, task_id=state["task_id"])
             files[key] = sha256(target)
             write_json(receipt, state)
@@ -129,9 +148,19 @@ def download(client, task, params, output, receipt):
     if task.get("extra_info", {}).get("output_info", {}).get("translation_skipped"):
         print("Source language matches the target. Skipping lip sync.")
         return False
-    if "lipsync_report" in params.get("include", []):
-        check_report(json.loads(output_file(output, ".lipsync.json").read_text()))
     return True
+
+
+def run_cloud(client, params, media, output, receipt, *, on_download=None, on_file=None, **options):
+    task = client.run(params, media, receipt, **options)
+    if on_download:
+        on_download()
+    try:
+        return download(client, task, params, output, receipt, on_file=on_file)
+    except DownloadInterrupted:
+        print("Refreshing download links for the same task.", flush=True)
+        task = client.call("task/query", task_id=task["task_id"])
+        return download(client, task, params, output, receipt, on_file=on_file)
 
 
 def run(args, python, port):
@@ -174,14 +203,10 @@ def run(args, python, port):
     media = {"input_video": args.video}
     if audio:
         media["input_audio"] = audio
-    task = client.run(params, media, receipt, yes=args.yes, retry_failed=args.retry_failed,
-                      local_target=args.to if from_local else None)
-    try:
-        translated = download(client, task, params, args.output, receipt)
-    except DownloadInterrupted:
-        print("Refreshing download links for the same task.", flush=True)
-        task = client.call("task/query", task_id=task["task_id"])
-        translated = download(client, task, params, args.output, receipt)
+    translated = run_cloud(client, params, media, args.output, receipt, yes=args.yes,
+                           retry_failed=args.retry_failed, local_target=args.to if from_local else None)
+    if translated and "lipsync_report" in params.get("include", ()):
+        check_report(json.loads(output_file(args.output, ".lipsync.json").read_text()))
     if translated and args.lipsync == "local":
         local(args, python, port, audio=args.output.with_suffix(".wav"),
               subtitles=args.output.with_suffix(".jsonl"), resume=True)

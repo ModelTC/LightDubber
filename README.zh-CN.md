@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#demo"><strong>看示例</strong></a> ·
+  <a href="#workbench"><strong>工作台</strong></a> ·
   <a href="#quick-start"><strong>快速开始</strong></a> ·
   <a href="docs/installation.zh-CN.md"><strong>安装指南</strong></a> ·
   <a href="docs/dubbing-api.zh-CN.md"><strong>API</strong></a> ·
@@ -32,14 +33,14 @@ LightDubber 将对白与背景音分离，按原片节奏为每个角色配音�
 
 ## 安装
 
-本地部署建议预留 150 GB 磁盘空间。可选 [Linux 原生安装](docs/installation.zh-CN.md#native)或 [Docker 部署](docs/installation.zh-CN.md#local)。
+本地部署建议预留 150 GB 磁盘空间。可选 [Linux 原生安装](docs/installation.zh-CN.md#native)或 [Docker 部署](docs/installation.zh-CN.md#local)，也可以[交给 Agent 安装和验收](docs/agent-setup.zh-CN.md)。
 
 <details>
 <summary>让 Claude Code 或 Codex 安装并试译一段漫剧</summary>
 
 ```text
 帮我安装 https://github.com/ModelTC/LightDubber/tree/codex/local-quickstart
-按 docs/installation.zh-CN.md 检查显卡和磁盘，用空闲 GPU 启动全本地低显存模式。
+按 docs/agent-setup.zh-CN.md 检查显卡和磁盘，用空闲 GPU 启动全本地低显存模式。
 把 examples/dialogue.mp4 译成英语，检查成片的画面、声音和口型报告，告诉我文件在哪。
 ```
 
@@ -51,9 +52,9 @@ LightDubber 将对白与背景音分离，按原片节奏为每个角色配音�
 
 打开播放器的声音，对比原声和配音。
 
-### 剧情短片
+### 剧情短片 · 全本地多语言翻译
 
-「我还穿着呢。」「对不起，我以为你是假人模特呢。」三版都在本地完成，中文和日语校对过台词，西班牙语保留了初稿。
+同一段英语对白，分别译成中文、日语和西班牙语。中文和日语校对过台词，西班牙语保留了初稿。
 
 <table>
 <tr>
@@ -87,9 +88,9 @@ https://github.com/user-attachments/assets/b9d27969-1b5d-4fca-b6a7-3b1eacf62051
 </tr>
 </table>
 
-### 漫剧配音
+### 漫剧配音 · 三种部署方式对比
 
-「之夏」到了英语里，叫 Zhixia 还是 Summer？听第 17 秒。混合版用 Seed Audio 翻配，加了人名表，在本地对口型。全云端版没加人名表。
+同一段中文漫剧，三版英语配音。第 17 秒，混合版按人名表把「之夏」译成了 Summer，全云端版没用人名表，读的是 Zhixia。第 20 秒，听听两人怎么接话。
 
 <table>
 <tr>
@@ -100,9 +101,9 @@ https://github.com/user-attachments/assets/c0ab5496-4615-4564-91bf-36863784970b
 </td>
 </tr>
 <tr>
-<th width="33.33%">全本地</th>
-<th width="33.33%">混合 · Seed Audio</th>
-<th width="33.33%">全云端 · Seed Audio</th>
+<td width="33.33%" align="center"><strong>全本地</strong><br>本地翻配<br>本地对口型</td>
+<td width="33.33%" align="center"><strong>混合部署</strong><br>Seed Audio 翻配<br>本地对口型</td>
+<td width="33.33%" align="center"><strong>全云端</strong><br>Seed Audio 翻配<br>云端 TBDub 对口型</td>
 </tr>
 <tr>
 <td valign="bottom" align="center">
@@ -122,36 +123,6 @@ https://github.com/user-attachments/assets/96c9d8a8-2ba1-4e76-a58e-4591c1329ae4
 </td>
 </tr>
 </table>
-
-<details>
-<summary>20 秒对比 · 「你很闲？」英语怎么说？</summary>
-
-原声、本地初稿、校对版、Seed Audio，每版 5 秒。
-
-https://github.com/user-attachments/assets/ecda0ef5-c3ed-4f9b-850c-1255faa4eafa
-
-我们在[本地编辑器](docs/installation.zh-CN.md#studio)里改了两句。上一句说到 “Oh, so it was for…” 就被打断了。下一句「你很闲？」从 “You’re so free” 改成了 “Got nothing better to do?”
-
-<table>
-<tr>
-<td width="50%" valign="top" align="center"><strong>本地初稿</strong>
-
-https://github.com/user-attachments/assets/c8c744d4-6309-4768-a95d-35e06951d5bb
-
-</td>
-<td width="50%" valign="top" align="center"><strong>校对后</strong>
-
-https://github.com/user-attachments/assets/622a5687-2e2d-4476-80eb-ddb4dd8221c2
-
-</td>
-</tr>
-</table>
-
-<strong>校对录屏</strong>
-
-https://github.com/user-attachments/assets/54098526-7bec-473c-be10-b04529da2a07
-
-</details>
 
 ### 跨境电商口播
 
@@ -176,101 +147,40 @@ https://github.com/user-attachments/assets/39375c15-d246-4ab3-b1b8-3c1d51bfc760
 </tr>
 </table>
 
-### 双人访谈
-
-第 21 秒，「我说晚点儿，又没说换人。」中间的英语配音改成了 “I said later. I’d still pick him.”
+### 更多示例
 
 <table>
 <tr>
-<td colspan="3" align="center"><strong>中文原片</strong>
-
-https://github.com/user-attachments/assets/5acfcb7d-564c-473a-862a-356a77b8d7a0
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.zh-CN.md#two-person-interview"><img src="docs/demos/interview-cover.jpg" alt="" /><br>双人访谈</a>
 </td>
-</tr>
-<tr>
-<th width="33.33%">自动翻配</th>
-<th width="33.33%">人工校对</th>
-<th width="33.33%">已有英配，只对口型</th>
-</tr>
-<tr>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/06482b94-99ce-410f-9efb-3c6b877ab674
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.zh-CN.md#interview-close-up"><img src="docs/demos/podcast-cover.jpg" alt="" /><br>人物访谈</a>
 </td>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/978a01b9-9411-4268-80be-41c4d3fa4dac
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.zh-CN.md#review"><img src="docs/demos/review-cover.jpg" alt="" /><br>译文校对</a>
 </td>
-<td valign="bottom" align="center">
-
-https://github.com/user-attachments/assets/7538749f-c6af-4ce7-a64e-53ddfab7419e
-
+<td width="25%" align="center" valign="top">
+  <a href="docs/demos/README.zh-CN.md#lip-sync"><img src="docs/demos/lipsync-cover.jpg" alt="" /><br>单独对口型</a>
 </td>
 </tr>
 </table>
 
-### 人物访谈
+[全部示例和原片下载](docs/demos/README.zh-CN.md) · [实测记录](docs/verification.zh-CN.md)
 
-聊了一个小时，两个人怎么还在叠同一条毛巾？听听三种本地配音在抖包袱前停了多久。
+<a id="workbench"></a>
 
-<table>
-<tr>
-<td></td>
-<td align="center"><strong>英语原片</strong>
+## 在工作台校对配音
 
-https://github.com/user-attachments/assets/290246f4-c5bc-4c27-8c6e-f823a9ab8772
+「你很闲？」在这段漫剧里是句反问。早期版本直译成了 “You're so free.”。录屏里，我们把它改成 “Got nothing better to do?”，上一句停在 “Oh, so it was for...”，保留原片里被打断的节奏。
 
-</td>
-<td></td>
-</tr>
-<tr>
-<th width="33.33%">中文</th>
-<th width="33.33%">日语</th>
-<th width="33.33%">西班牙语</th>
-</tr>
-<tr>
-<td valign="top" align="center">
+[![在工作台修改最后两句译文，一次更新配音](docs/assets/workbench.webp)](docs/demos/workbench.mp4?raw=true)
 
-https://github.com/user-attachments/assets/385a613a-f89b-48b3-89c3-04e23c75117e
+[看 29 秒有声实录](docs/demos/workbench.mp4?raw=true) · [工作台图解](docs/workbench.zh-CN.md)
 
-</td>
-<td valign="top" align="center">
-
-https://github.com/user-attachments/assets/4d31112f-d7fa-4782-940d-8d6709e6efb1
-
-</td>
-<td valign="top" align="center">
-
-https://github.com/user-attachments/assets/f1c2f492-832b-43a2-a5a2-7d641a570b76
-
-</td>
-</tr>
-</table>
-
-<details>
-<summary>已有配音，单独做口型</summary>
-
-<table>
-<tr>
-<td width="50%" valign="top" align="center"><strong>剧情短片 · 西语混音 + 本地口型</strong>
-
-https://github.com/user-attachments/assets/1b4403b3-8679-4e14-8fdc-ac22ca7e449e
-
-</td>
-<td width="50%" valign="top" align="center"><strong>漫剧配音 · 本地英配 + 云端口型</strong>
-
-https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
-
-</td>
-</tr>
-</table>
-
-</details>
-
-[更多示例和原片下载](docs/demos/README.zh-CN.md) · [实测记录](docs/verification.zh-CN.md)
+- **对照试听**　点时间轴定位台词，分别听原声和配音。
+- **批量重配**　本地翻配只更新改过的句子。直接生成成片时，工作台也会自动补配。
+- **导出成片**　确认对白后同步口型，下载视频和字幕。
 
 <a id="quick-start"></a>
 
@@ -278,9 +188,14 @@ https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
 
 ## 快速开始
 
-按[安装指南](docs/installation.zh-CN.md#native)启动本地服务后，打开[本地工作台](http://127.0.0.1:18320/)，上传视频，选择目标语言，点击「开始翻译」。
+按[安装指南](docs/installation.zh-CN.md#native)启动服务，打开[工作台](http://127.0.0.1:18320/)。选左侧「漫剧配音」试一遍，或上传自己的视频。选好目标语言，点「直接翻译」就能出片。想先听一遍配音，选「先校对译文」。
 
-也可以在仓库根目录另开一个终端，直接用命令行翻译。以下示例全程在本地运行，无需 API Key。
+翻配和口型同步可以[分别选本地或云端](docs/workbench.zh-CN.md#settings)。没有显卡，可以先用 [`--quote` 确认云端模型权限和报价](docs/dubbing-api.zh-CN.md#cloud)，再[用 CPU 启动工作台](docs/installation.zh-CN.md#cloud)。
+
+<details>
+<summary>用命令行翻译单条视频、批量生成多语版或调用 API</summary>
+
+在仓库根目录另开终端。前两个示例全程在本地运行，无需 API Key。
 
 **将中文漫剧译成英语**
 
@@ -288,7 +203,7 @@ https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
 ./lightdubber translate examples/dialogue.mp4 --to en
 ```
 
-英文配音版保存在 `examples/dialogue.en.mp4`。原文和译文保存在同一目录，如有 SRT 字幕也会一并导出。
+英文配音版保存在 `examples/dialogue.en.mp4`。原文和译文保存在同一目录，如有 SRT 字幕也会一并导出。需要改台词，可以把[命令行项目导入工作台](docs/workbench.zh-CN.md#import)。
 
 **为同一条视频生成多个语言版本**
 
@@ -306,8 +221,10 @@ done
 
 配置好 [LightX2V API 密钥](docs/dubbing-api.zh-CN.md#cloud)后，在上面的翻译命令后追加参数即可。建议先加 `--quote` 查看费用，确认后将 `--quote` 换成 `--yes` 提交任务。
 
-- **云端翻配，本地对口型**　用 `--dub seed --lipsync local` 调用 Seed Audio。改用云端 LightDubber 时，将 `--dub seed` 换成 `--dub lightdubber-api`。
+- **云端翻配，本地对口型**　用 `--dub seed --lipsync local` 调用 Seed Audio 1.5。使用 LightDubber Pro 时，将 `--dub seed` 换成 `--dub lightdubber-api`。
 - **本地翻配，云端对口型**　用 `--dub local --lipsync api` 将原片、混音和带时间码的台词交给云端 TBDub。
+
+</details>
 
 <a id="usage"></a>
 
@@ -316,30 +233,45 @@ done
 - **多人对话，分角色配音**　自动识别说话人，保留每个角色的音色、原片的配乐和环境声。短剧中常见的停顿、抢话和打断，也可以用 Seed Audio 更自然地还原。
 - **跨镜头同步口型**　跟踪不同镜头中的同一角色，只为画面中正在说话的人同步口型。遇到画外音、人脸遮挡或无法确定说话人的情况，可能只替换对白。
 - **整季统一译名**　用 Seed Audio 翻译连续剧时，各集可以共用一份[术语表](docs/dubbing-api.zh-CN.md#review)，统一人名、地名和专有名词的译法。
-- **逐句校对，按稿配音**　在[本地工作台](docs/installation.zh-CN.md#studio)修改译文、试听配音。已有定稿时，也可以将目标语言的 SRT 字幕交给 Seed Audio 直接配音。
+- **逐句校对，按稿配音**　在[本地工作台](docs/workbench.zh-CN.md#review)修改译文、试听配音。已有定稿时，也可以将目标语言的 SRT 字幕交给 Seed Audio 直接配音。
 - **单独对口型**　已有配音时，向 [TBDub](docs/dubbing-api.zh-CN.md#mix) 提供带原声的视频和配好的混音即可，无需重新翻译或提供字幕。
+- **自选翻译和配音模型**　部署时可以通过 [OpenAI 兼容接口](docs/services.zh-CN.md#接入其他翻译服务)分别接入其他翻译模型和语音合成服务。
 
 <a id="pipeline"></a>
 <a id="语言支持"></a>
 
 ### 部署方式与语言支持
 
-LightDubber 支持全本地、混合和全云端三种部署方式。可选语言取决于翻配模型，与口型同步在本地还是云端运行无关。
+本地可以分别配置翻译和配音模型。选择 Seed Audio 1.5 或 LightDubber Pro 时，一次 API 调用就能完成翻译和配音。
 
-| 部署方式 | 翻译与配音 | 口型同步 | 目标语言及地区 | 费用 |
+| 翻配方案 | 翻译 | 配音 | 目标语言 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| [全本地](docs/installation.zh-CN.md) | 本地 | 本地 | [10 种语言](runtime/languages.py) | 无 API 费用 |
-| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | 云端 | 本地 | Seed Audio 30 个选项<br>LightDubber [83 个选项](configs/fish_target_languages.json) | 只为翻译配音付费 |
-| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | 本地 | 云端 TBDub | 10 种语言 | 只为口型同步付费 |
-| [全云端](docs/dubbing-api.zh-CN.md#cloud) | 云端 | 云端 TBDub | Seed Audio 30 个选项<br>LightDubber [83 个选项](configs/fish_target_languages.json) | 按平台报价计费 |
+| LightDubber（本地） | Qwen3.5-9B | Qwen3-TTS | [10 种](runtime/languages.py) | 逐句校对，只重配改过的台词 |
+| Seed Audio 1.5 | 云端 | 云端 | 30 种 | 短剧、多人对白，改稿后整段重配 |
+| LightDubber Pro | 云端 | 云端 | [83 种](configs/cloud_target_languages.json) | 多语种发行，支持试听和导出字幕 |
 
-全本地部署时，视频留在本机。没有本地 GPU，也可以在 [LightX2V Studio](https://x2v.light-ai.top/) 上传视频，或通过[一次 API 请求](docs/dubbing-api.zh-CN.md#cloud)完成翻译、配音和口型同步。
+表中列出本地默认模型。连接云端后，工作台会按服务返回的语言列表更新数量。
+
+**口型同步可以单独选。** 无论用哪种方案翻配，都可以在本地或云端运行 TBDub，也可以关闭口型同步，保留原画面。
+
+| 部署方式 | 翻译与配音 | 口型同步 | 显存峰值 | API 费用 |
+| --- | --- | --- | ---: | --- |
+| [全本地](docs/installation.zh-CN.md) | 本地 LightDubber | 本地 TBDub | 19.4 GiB | 免费 |
+| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | Seed Audio 1.5 或 LightDubber Pro | 本地 TBDub | 12.4 GiB | 只收翻配费用 |
+| [混合部署](docs/dubbing-api.zh-CN.md#hybrid) | 本地 LightDubber | 云端 TBDub | 19.4 GiB | 只收口型同步费用 |
+| [全云端](docs/dubbing-api.zh-CN.md#cloud) | Seed Audio 1.5 或 LightDubber Pro | 云端 TBDub | 无需本地 GPU | 按平台报价计费 |
+
+表中显存数据来自[早期对照测试](docs/verification.zh-CN.md#low-vram)。四种组合使用同一段 [25 秒漫剧](examples/dialogue.mp4)，本地在单张 H200 上开启[低显存模式](docs/installation.zh-CN.md#low-vram)，云端翻配用 Seed Audio 1.5。显存峰值出现在翻译阶段，单独把口型同步放到云端不会降低这部分显存占用。
+
+全本地部署时，视频留在本机。没有本地 GPU 时，已开通视频翻译的账号可以使用 [LightX2V 网页版](https://x2v.light-ai.top/)，或通过[一次 API 请求](docs/dubbing-api.zh-CN.md#cloud)完成翻译、配音和口型同步。
 
 <a id="performance"></a>
 
 ### 本地推理性能
 
-单张 H200，每次运行一个任务。将 [25 秒中文漫剧](examples/dialogue.mp4)译成英语，耗时包含翻译、配音和口型同步。
+在单张 H200 上用低显存模式把 [25 秒中文漫剧](examples/dialogue.mp4)译成英语，整卡显存峰值约 **19.5 GiB**。在翻译策略相同的对照测试中，首次运行从 587 秒缩短到 423 秒。更新对白提示后，我们重新安装并试译，首次用时 **489 秒**，保留缓存重启后用时 **333 秒**。[查看各阶段耗时](docs/verification.zh-CN.md#first-run)
+
+下表是早期版本的精度对照，耗时包含翻译、配音和口型同步。
 
 | 运行模式 | 口型模型精度 | 整卡显存峰值 | 提交到成片 |
 | --- | --- | ---: | ---: |
@@ -348,13 +280,13 @@ LightDubber 支持全本地、混合和全云端三种部署方式。可选语�
 | 低显存 | FP8（首次转换） | 19.43 GiB | 362.8 秒 |
 | 低显存 | FP8（复用权重） | **19.40 GiB** | 308.8 秒 |
 
-首次 FP8 测试中，有一句台词过长，额外做了一轮改译和配音。[查看完整测试记录](docs/verification.zh-CN.md#low-vram)
+首次 FP8 测试中，有一句台词过长，额外做了一轮改译和配音。[精度对比](docs/verification.zh-CN.md#low-vram) · [改一句台词后重新导出](docs/verification.zh-CN.md#re-export)
 
 使用 RTX 4090 等 24 GB 显卡，可尝试[低显存模式](docs/installation.zh-CN.md#low-vram)，默认用 FP8 同步口型。
 
 ## 文档
 
-[安装与排错](docs/installation.zh-CN.md) · [校对台词](docs/installation.zh-CN.md#studio) · [API 命令与询价](docs/dubbing-api.zh-CN.md) · [处理流程](docs/assets/lightdubber-pipeline-v2.png) · [服务与源码](docs/services.zh-CN.md) · [显存和耗时](docs/verification.zh-CN.md)
+[安装指南](docs/installation.zh-CN.md) · [常见问题](docs/troubleshooting.zh-CN.md) · [工作台图解](docs/workbench.zh-CN.md) · [API 命令与询价](docs/dubbing-api.zh-CN.md) · [处理流程](docs/assets/lightdubber-pipeline-v2.png) · [服务与源码](docs/services.zh-CN.md) · [显存和耗时](docs/verification.zh-CN.md)
 
 <a id="许可与致谢"></a>
 

@@ -5,6 +5,8 @@ import time
 from contextlib import contextmanager
 from threading import RLock
 
+from runtime.progress import loading
+
 _enabled = False
 _models = {}
 _loads = {}
@@ -26,7 +28,8 @@ def get(key, loader):
         return loader()
     with _lock:
         if key not in _models:
-            _models[key] = loader()
+            with loading("load_tts" if key[0] == "qwen3tts" else "load"):
+                _models[key] = loader()
             _loads[key] = _loads.get(key, 0) + 1
         return _models[key]
 

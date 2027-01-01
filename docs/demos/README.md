@@ -2,9 +2,165 @@
 
 [Home](../../README.md) · [简体中文](README.zh-CN.md) · [Installation](../installation.md) · [Runtime, memory and limitations](../verification.md)
 
-Select a thumbnail to play the full clip with sound. If the player doesn’t appear, download the MP4. To try the first example yourself, start with the [25-second Mandarin clip](../../examples/dialogue.mp4).
+[Two-person interview](#two-person-interview) · [Interview close-up](#interview-close-up) · [Script review](#review) · [Lip sync only](#lip-sync)
+
+Unmute the videos to compare the dubs. Use the links below each set to download the clips.
+
+<a id="two-person-interview"></a>
+
+## Two-person interview
+
+<table>
+<tr>
+<td colspan="3" align="center"><strong>Original · Mandarin</strong>
+
+https://github.com/user-attachments/assets/5acfcb7d-564c-473a-862a-356a77b8d7a0
+
+</td>
+</tr>
+<tr>
+<th width="33.33%">Automatic</th>
+<th width="33.33%">After review</th>
+<th width="33.33%">Lip sync only</th>
+</tr>
+<tr>
+<td valign="bottom" align="center">
+
+https://github.com/user-attachments/assets/06482b94-99ce-410f-9efb-3c6b877ab674
+
+</td>
+<td valign="bottom" align="center">
+
+https://github.com/user-attachments/assets/978a01b9-9411-4268-80be-41c4d3fa4dac
+
+</td>
+<td valign="bottom" align="center">
+
+https://github.com/user-attachments/assets/7538749f-c6af-4ce7-a64e-53ddfab7419e
+
+</td>
+</tr>
+</table>
+
+[Original](interview.zh.mp4) · [Automatic dub](interview.en.mp4) · [Edited dub](interview.edit.en.mp4) · [Lip sync only](interview.lipsync.en.mp4)
+
+Watch the speakers trade lines across cuts at **00:05–00:09**. At **00:21**, the edited line is “I said later. I’d still pick him.”
+
+We used separate projects for the automatic and edited dubs, so other lines and voices may differ too.
+
+<a id="interview-close-up"></a>
+
+## Interview close-up
+
+An hour on the phone and they’re still folding the same towel. Listen for the pause before the punchline in each local dub.
+
+<table>
+<tr>
+<td></td>
+<td align="center"><strong>Original · English</strong>
+
+https://github.com/user-attachments/assets/290246f4-c5bc-4c27-8c6e-f823a9ab8772
+
+</td>
+<td></td>
+</tr>
+<tr>
+<th width="33.33%">Chinese</th>
+<th width="33.33%">Japanese</th>
+<th width="33.33%">Spanish</th>
+</tr>
+<tr>
+<td valign="top" align="center">
+
+https://github.com/user-attachments/assets/385a613a-f89b-48b3-89c3-04e23c75117e
+
+</td>
+<td valign="top" align="center">
+
+https://github.com/user-attachments/assets/4d31112f-d7fa-4782-940d-8d6709e6efb1
+
+</td>
+<td valign="top" align="center">
+
+https://github.com/user-attachments/assets/f1c2f492-832b-43a2-a5a2-7d641a570b76
+
+</td>
+</tr>
+</table>
+
+[Original English](podcast.en.mp4) · [Mandarin](podcast.zh.mp4) · [Japanese](podcast.ja.mp4)
+
+<a id="review"></a>
+
+## Script review · Animated drama
 
 The [20-second comparison](cake.compare.mp4) plays the same two lines four times, five seconds per version. You’ll hear the [Mandarin original](../../examples/dialogue.mp4), the [local draft](cake.en.mp4) and [edited dub](cake.edit.en.mp4) from the same project, then [Seed Audio with cloud lip sync from TBDub](cake.seed-api.en.mp4). The first set of English subtitles translates the Mandarin. The rest follow the words you hear in each dub.
+
+https://github.com/user-attachments/assets/ecda0ef5-c3ed-4f9b-850c-1255faa4eafa
+
+<table>
+<tr>
+<td width="50%" valign="top" align="center"><strong>Local draft</strong>
+
+https://github.com/user-attachments/assets/c8c744d4-6309-4768-a95d-35e06951d5bb
+
+</td>
+<td width="50%" valign="top" align="center"><strong>After review</strong>
+
+https://github.com/user-attachments/assets/622a5687-2e2d-4476-80eb-ddb4dd8221c2
+
+</td>
+</tr>
+</table>
+
+[Local draft](cake.en.mp4) · [After review](cake.edit.en.mp4)
+
+| Mandarin | Local draft | After review |
+| --- | --- | --- |
+| 哦，原来是给…… | Oh, so it's for you. | Oh, so it was for... |
+| 你很闲？ | You're so free. | Got nothing better to do? |
+
+The two clips above came from one project. Only the last two lines were edited. The recording below shows the same scene in the workbench. In [later tests](../verification.md#dialogue), the automatic dub kept the interruption. Turn on sound to compare the Mandarin reply with both English takes.
+
+[![Revising the last two lines and redubbing them together](../assets/workbench.webp)](workbench.mp4?raw=true)
+
+[Watch the 29-second walkthrough with sound](workbench.mp4?raw=true) · [Follow along](../workbench.md#review)
+
+For the [Seed Audio script demo](cake.seed-script.en.mp4), we changed two lines in the [English SRT](../dubbing-api.md#review) to check how closely the dub follows the script. Listen for “That cake was incredible.” at **00:04** and “I'm saving it for you.” at **00:10**.
+
+<a id="lip-sync"></a>
+
+## Lip sync with an existing dub
+
+<table>
+<tr>
+<td width="50%" valign="top" align="center"><strong>Short drama · Spanish mix, local lip sync</strong>
+
+https://github.com/user-attachments/assets/1b4403b3-8679-4e14-8fdc-ac22ca7e449e
+
+</td>
+<td width="50%" valign="top" align="center"><strong>Animated drama · Local dub, cloud lip sync</strong>
+
+https://github.com/user-attachments/assets/4c72226e-00f9-4ba7-bc07-d963b8bff9db
+
+</td>
+</tr>
+</table>
+
+[Short drama · Spanish mix](counter.mix.es.mp4) · [Animated drama · Local English dub](cake.local-api.en.mp4) · [Commands](../dubbing-api.md#mix)
+
+<a id="soundtrack"></a>
+
+### Lip sync without subtitles
+
+The two clips below use the original video with dialogue and a time-aligned English mix. We supplied no subtitles. [Commands](../dubbing-api.md#mix) · [Lip sync coverage](../verification.md#soundtrack)
+
+| Original | Hosted TBDub | What to watch |
+| --- | --- | --- |
+| [Animated drama](../../examples/dialogue.mp4) | [English dub](cake.lipsync.en.mp4) | The red-haired character on the right speaks at **00:13**. The dark-haired character on the left speaks at **00:23**. |
+| [Two-person interview](interview.zh.mp4) | [English dub](interview.lipsync.en.mp4) | The speaker changes as the camera cuts at **00:17**. |
+
+You can also [include timestamps](../services.md#soundtrack). This [local lip sync example](cake.mix.en.mp4) uses a separate Seed Audio 1.5 mix with [eight hand-timed lines](../../examples/dialogue.en.jsonl).
 
 <a id="routes"></a>
 
@@ -26,53 +182,11 @@ Each version starts with the same video and generates a fresh dub.
 - **00:17 · Character names.** The all-cloud version uses “Zhixia” for 之夏. The Seed Audio version with local lip sync uses “Summer” from a [glossary](../dubbing-api.md#review).
 - **00:20 · An interruption.** Compare where the first speaker breaks off and when the other character’s lips start moving.
 
-<a id="review"></a>
+## Short drama · English → Spanish
 
-### Before and after review
+[English original](counter.en.mp4) · [Local Spanish dub](counter.es.mp4) · [Existing Spanish mix](counter.mix.es.mp4)
 
-[Local draft](cake.en.mp4) · [After review](cake.edit.en.mp4) · [Screen recording](studio.mp4)
-
-| Mandarin | Local draft | After review |
-| --- | --- | --- |
-| 哦，原来是给…… | Oh, so it's for you. | Oh, so it was for... |
-| 你很闲？ | You're so free. | Got nothing better to do? |
-
-We opened a separate project in the local editor and changed two lines. Rerunning voice synthesis generated all eight lines again. We listened to the second line before exporting the scene. The recording skips the wait.
-
-For the [Seed Audio script demo](cake.seed-script.en.mp4), we changed two lines in the [English SRT](../dubbing-api.md#review) to check how closely the dub follows the script. Listen for “That cake was incredible.” at **00:04** and “I'm saving it for you.” at **00:10**.
-
-<a id="soundtrack"></a>
-
-### Lip sync with an existing mix
-
-Both clips use the original video with dialogue and a time-aligned English mix. We supplied no subtitles. [Commands](../dubbing-api.md#mix) · [Lip sync coverage](../verification.md#soundtrack)
-
-| Original | Hosted TBDub | What to watch |
-| --- | --- | --- |
-| [Animated drama](../../examples/dialogue.mp4) | [English dub](cake.lipsync.en.mp4) | The red-haired character on the right speaks at **00:13**. The dark-haired character on the left speaks at **00:23**. |
-| [Two-person interview](interview.zh.mp4) | [English dub](interview.lipsync.en.mp4) | The speaker changes as the camera cuts at **00:17**. |
-
-You can also [include timestamps](../services.md#soundtrack). This [local lip sync example](cake.mix.en.mp4) uses a separate Seed Audio 1.5 mix with [eight hand-timed lines](../../examples/dialogue.en.jsonl).
-
-## Short drama and interview · Dialogue across cuts
-
-| Short drama · English → Spanish | Two-person interview · Mandarin → English |
-| --- | --- |
-| [![A customer at the counter](counter.es.jpg)](counter.es.mp4) | [![Two speakers in an interview](interview.en.jpg)](interview.en.mp4) |
-| [English](counter.en.mp4) · [Local Spanish](counter.es.mp4) · [Existing Spanish mix](counter.mix.es.mp4) | [Mandarin](interview.zh.mp4) · [Automatic English dub](interview.en.mp4) · [Studio revision](interview.edit.en.mp4) |
-| **00:07–00:12** The customer realizes someone is wearing the skirt she just tugged on. Follow the voice through the reaction shot. | **00:05–00:09** Watch the handoff between speakers. At **00:21**, listen for the laugh after the guest says she would still pick him. |
-
-- **Interview.** The automatic dub came from the local workbench. We opened a new Studio project with the original clip, found “又没说换人” and changed the line to “I said later. I'd still pick him.” [Watch the edit, playback and export](interview-studio.mp4). The recording skips processing time. The projects generate their own dialogue and voices, so both can vary.
-
-- **Short drama.** Both Spanish versions have two lines where the audio changed and the picture stayed the same. If a face is obscured or the wrong speaker was selected, check the speaker assignments in Studio.
-
-## Podcast · English → Mandarin and Japanese
-
-[Original English](podcast.en.mp4) · [Mandarin](podcast.zh.mp4) · [Japanese](podcast.ja.mp4)
-
-<a href="podcast.zh.mp4"><img src="podcast.zh.jpg" width="176" alt="A story about folding towels" /></a>
-
-The original clip lasts about 11 seconds. Compare the pause before the punchline about folding the same towel, then watch how the speaker’s mouth and jaw move in each dub.
+At **00:07–00:12**, the customer realizes someone is wearing the skirt she just tugged on. Follow her voice through the reaction shot. Both Spanish versions have two lines where the audio changed and the picture stayed the same.
 
 ## Close-ups, hand gestures and wide shots
 

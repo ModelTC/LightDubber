@@ -6,10 +6,13 @@ import time
 
 from fastapi import HTTPException
 
+from studio.artifacts import RunArtifacts
+
 
 class WorkflowStore:
     def __init__(self, uploads):
         self.uploads = uploads
+        uploads.studio = True
         self.root = uploads.settings.data_dir / "workflows"
         self.root.mkdir(parents=True, exist_ok=True)
         with uploads.connection(write=True) as db:
@@ -42,6 +45,13 @@ class WorkflowStore:
         data.pop("owner")
         data["graph"] = json.loads(data["graph"])
         data["latest_run"] = dict(latest) if latest else None
+        if (latest and latest["target"] == "mix" and latest["status"] == "succeeded"
+                and latest["revision"] == data["revision"]):
+            try:
+                artifacts = RunArtifacts(self, workflow_id, latest["id"])
+                data["latest_run"]["translation_skipped"] = artifacts.language_required()
+            except (OSError, json.JSONDecodeError):
+                pass  # A damaged preview must not hide the other projects.
         return data
 
     def list(self, owner):
@@ -101,16 +111,7 @@ class WorkflowStore:
             if active:
                 raise HTTPException(409, "该工作流正在运行")
             owner = current["owner"]
-            pending = db.execute(
-                "SELECT w.owner FROM workflow_runs r JOIN workflows w ON w.id=r.workflow_id "
-                "WHERE r.status IN ('preparing','queued','running','canceling') "
-                "UNION ALL SELECT owner FROM jobs WHERE status IN ('queued','running')"
-            ).fetchall()
-            settings = self.uploads.settings
-            if len(pending) >= settings.max_pending:
-                raise HTTPException(429, "当前队列已满，请稍后再试")
-            if sum(row["owner"] == owner for row in pending) >= settings.session_pending:
-                raise HTTPException(429, f"每个浏览器最多同时处理 {settings.session_pending} 个任务")
+            self.uploads.capacity(db, owner)
             for upload_id in sources:
                 row = self.uploads.upload(db, upload_id, owner)
                 if row["offset"] != row["size"] or row["status"] not in ("uploading", "submitted"):

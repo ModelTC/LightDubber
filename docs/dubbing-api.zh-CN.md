@@ -11,7 +11,23 @@
 | 已有配音 | [单独同步口型](#mix) | 仅本地同步时需要 |
 | 需要统一译名或校对台词 | [用术语表生成配音，试听后再出片](#review) | 下方示例无需 |
 
-[断线后取回结果](#resume) · [LightX2V Studio 官网](https://x2v.light-ai.top/)
+[断线后取回结果](#resume) · [LightX2V 网页版](https://x2v.light-ai.top/)
+
+<a id="workbench"></a>
+
+## 在工作台接入 API
+
+点视频下方的「本地翻配 · 本地口型」。下图选了 Seed Audio 1.5 翻配，口型同步留在本地。填入 [LightX2V API Key](https://x2v.light-ai.top/api-keys) 后，点「验证并连接」。
+
+<img src="assets/workbench-settings.png" width="420" alt="选择云端翻配和本地口型同步" />
+
+提交前，工作台会列出要上传的素材和预估积分。下面的 20 积分是界面测试用的示例值，实际费用以提交时的报价为准。点「取消」可以返回修改设置。
+
+<img src="assets/workbench-quote.png" width="420" alt="云端询价示例，确认前可取消，图中数字为测试值" />
+
+如果提交或重试时价格上涨，工作台会暂停，显示原价和新价。点「查看新报价」核对积分，确认后才会继续。取消不会提交，也不会触发重试。
+
+[比较四种组合上传的素材](installation.zh-CN.md#cloud) · [查看各模型的改稿方式](workbench.zh-CN.md#settings)
 
 <a id="cloud"></a>
 
@@ -35,7 +51,7 @@ echo
 
 **常用参数**
 
-- **翻配模型**　`--dub seed` 使用 Seed Audio，`--dub lightdubber-api` 使用云端 LightDubber。询价时可确认模型是否支持所选语言和输出格式。
+- **翻配模型**　`--dub seed` 使用 Seed Audio 1.5，`--dub lightdubber-api` 使用 LightDubber Pro。询价时可确认模型是否支持所选语言和输出格式。
 - **服务地址**　默认调用 LightX2V。通过 `LIGHTX2V_API_URL` 或 `--api-url` 指定其他可信服务时，填写 HTTPS 站点根地址，省略 `/api/v1`。本机测试也支持回环地址。请勿将密钥发送到不可信的服务。
 - **输出格式**　`--lipsync off` 或 `--no-sync-lips` 保留原画面，只换音轨。仅需 WAV 混音时，使用 `--output-type audio` 并关闭口型同步。
 - **逐句翻译**　`--backend api` 是[本地工作台的启动参数](installation.zh-CN.md#api)，用于逐句调用翻译和语音服务。上面的整片翻译命令无需设置该参数。
@@ -48,7 +64,7 @@ echo
 
 设置 `LIGHTX2V_API_KEY` 并[启动本地服务](installation.zh-CN.md#native)后，选择以下一种方式。两种方式都使用原片同步口型。
 
-- **云端翻配，本地对口型**　上传原片，下载混音和逐句时间码，用本地 TBDub 同步口型。使用 `--dub seed` 时，口型默认在本地运行。将其换成 `--dub lightdubber-api` 即可使用云端 LightDubber 翻配。
+- **云端翻配，本地对口型**　上传原片，下载混音和逐句时间码，用本地 TBDub 同步口型。使用 `--dub seed` 时，口型默认在本地运行。将其换成 `--dub lightdubber-api` 即可使用 LightDubber Pro 翻配。
 - **本地翻配，云端对口型**　在本地生成配音，将原片、混音和带时间码的台词发送给云端 TBDub。
 
 ```bash
@@ -137,12 +153,13 @@ echo
 
 ## 断线续传与任务恢复
 
-上传前，命令行会保存任务回执 `<输出文件名>.task.json`，例如 `outputs/hosted.task.json`。可以用 `--receipt` 指定回执路径。**请保留回执，以便断线后继续下载。**
+上传前，命令行会保存任务回执 `<输出文件名>.task.json`，例如 `outputs/hosted.task.json`。请保留回执，以便断线后继续下载。Git 默认忽略 `*.task.json`。用 `--receipt` 自定义路径时，也请将回执保存在本地，避免提交或分享。
 
 下载中断或链接过期时，客户端会查询原任务并刷新一次链接。若仍未完成，请使用相同参数和输出路径重新运行，无需再加 `--yes`。客户端会校验已下载的文件并续传剩余内容。
 
 未完成的分片保存在 `$XDG_STATE_HOME/lightdubber/downloads`，默认路径为 `~/.local/state/lightdubber/downloads`。下载完成后自动清理。若决定放弃下载，可以手动删除对应分片。
 
 - **未收到提交响应**　客户端会用回执中的键查询原任务。查不到时，请保留回执并先核对订单。
-- **任务失败**　确认失败后，在原命令中加 `--retry-failed --yes` 请求恢复。更换素材或重新配音时请使用新文件名。
+- **任务失败**　先核对任务状态和原订单，再在原命令中加 `--retry-failed --yes`。即使沿用原任务编号，重试也可能重新计费。更换素材或重新配音时请使用新文件名。
+- **重试后断线**　用同一份回执和输出路径重新运行，去掉 `--retry-failed` 和 `--yes`。工作台也会先查询原任务。回执丢失或损坏时，先在平台核对处理状态和费用。
 - **取消任务**　运行 `./lightdubber cancel outputs/hosted.task.json` 可取消排队中或运行中的云端任务。自定义服务需沿用原站点地址。

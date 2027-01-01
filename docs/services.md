@@ -120,7 +120,8 @@ TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.
 
 - **Concurrent jobs.** Add a worker GPU with `DUB_GPUS=2,3`. The workbench reads `DUB_JOBS_PER_GPU` to set the number of slots per GPU. The legacy script defaults to four and the single-GPU launcher to one. Jobs waiting on another stage still occupy a slot. Measure peak memory before raising the limit.
 - **Lip sync replicas.** `TBDUB_GPUS=1,4` starts two independent replicas. Each needs an HTTP port and a metrics port. The first pair is 18441 and 18442, the second 18443 and 18444. Splitting one model across GPUs requires separate configuration.
-- **Low VRAM mode.** Use [`./lightdubber start --low-vram`](installation.md#low-vram) to load the local models in stages. With `DUB_LOW_VRAM=1` alone, the translation service stays in memory.
+- **Low VRAM mode.** Use [`./lightdubber start --low-vram`](installation.md#low-vram) to load the local models in stages. The launcher and Docker also accept `DUB_LOW_VRAM=1`. With the legacy `scripts/serve.sh` script alone, the translation service stays in memory.
+- **Shortening long lines.** In low VRAM mode, LightDubber can move vLLM weights to host memory during local dubbing. It checks for at least 32 GiB of available RAM, including the container limit. With less memory or `DUB_REUSE_TRANSLATOR=0`, it reloads the translator when needed.
 - **Shared GPU.** `DUB_LOW_VRAM` coordinates memory use during separation and lip sync. Processes sharing a GPU in this mode must use the same `DUB_VRAM_LOCK` file. Sequence parallelism uses a different setup.
 - **Dedicated FP8 weights.** `scripts/serve_gpu.py` uses a [separate FP8 configuration](../configs/tbdub_fp8_l40s.json). You may need permission to download the weights and compatible attention kernels to run them. Store these weights separately from the public Student weights in the single-GPU examples.
 
@@ -160,7 +161,7 @@ mkdir -p outputs/attached
 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local --config outputs/attached/config.json
 ```
 
-- **Studio.** Replace `local` with `studio` on the last line to start the editor. The legacy script uses port 18321.
+- **Try a clip.** Open the [workbench](http://127.0.0.1:18320/) and [dub the sample scene](workbench.md).
 - **Existing services.** Connect with `--config`. Ctrl+C stops only the services started by this process.
 - **LightLLM.** Run `bash scripts/install.sh --translation lightllm` separately. Set `LIGHTLLM_PYTHON` and `TRANSLATION_BACKEND=lightllm`, then select the same backend in your config.
 
@@ -182,13 +183,13 @@ For a preset voice on a compatible endpoint use `--tts-backend openai_compatible
 
 ## Queues, logs and access
 
-- **Queues.** The three entry points use `outputs/local/data`, `outputs/api/data` and `outputs/studio/data`. Set `DUB_DATA_DIR` to change a location. Give concurrent instances separate queues. Check `outputs/<mode>/latest/` for the active settings and logs.
-- **Logs.** For workbench jobs, inspect `data/worker_slot<slot>.log`, `data/model_scheduler.log` and `data/jobs/<id>/pipeline.log`. In Studio, start with the node logs, then open `studio/data/workflows/<id>/runs/<id>/worker.log`.
+- **Queues.** Translation and review jobs share a queue on each backend. Local jobs use `outputs/local/data`. The API backend uses `outputs/api/data`. Set `DUB_DATA_DIR` to change a location. Give concurrent instances separate queues. Check `outputs/<mode>/latest/` for the active settings and logs.
+- **Logs.** For translation jobs, inspect `data/worker_slot<slot>.log`, `data/model_scheduler.log` and `data/jobs/<id>/pipeline.log`. For review jobs, open `data/workflows/<id>/runs/<id>/worker.log`.
 - **Batches and timing.** The workbench shares models across jobs and groups lines with similar generation budgets. The current batch may finish after cancellation. In `timings.json`, `translation` adds up individual request times. `translation_wall` measures elapsed time for the concurrent batch.
 - **Subtitle timing.** Subtitles follow the final dub. If word alignment fails, LightDubber keeps the text segments and omits word timestamps.
 - **Access.** Use SSH forwarding for personal access. The legacy `--public` flag can expose the workbench through cloudflared. Anyone with the link can submit jobs that use your GPU and API credits. Configure access controls before sharing.
 
-[Troubleshooting](installation.md#logs) · [Studio guide in Chinese](studio.md) · [Test coverage](verification.md)
+[Troubleshooting](installation.md#logs) · [Review dialogue](workbench.md#review) · [Test coverage](verification.md)
 
 <a id="code"></a>
 
@@ -201,7 +202,7 @@ For a preset voice on a compatible endpoint use `--tts-backend openai_compatible
 | Who said each line? | [Speech and alignment](../stages/recognition/) and [faces and shots](../stages/speakers/) |
 | How does a dub retain ambience? | [Dialogue separation](../stages/separation/), [translation and synthesis](../stages/speech/) and [mixing](../stages/postprocess/) |
 | How is a face selected and composited? | [Lip-sync planner](../stages/lipsync/) and [export](../stages/postprocess/run.py) |
-| What can the editor reuse? | [Default graph](../workflow/templates.py), [execution engine](../workflow/engine.py) and [Studio](../studio/) |
+| What can the editor reuse? | [Default graph](../workflow/templates.py), [execution engine](../workflow/engine.py) and [review service](../studio/) |
 
 Run both test commands from the repository root. The second uses the separate TTS environment to run speech tests skipped by the main environment.
 

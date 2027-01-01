@@ -92,6 +92,23 @@ class SoundtrackBindingTest(unittest.TestCase):
             {"start": .6, "end": .7, "reason": "unmatched_speaker_or_face"},
         ])
 
+    def test_track_gaps_distinguish_a_cut_from_a_gap_in_the_same_shot(self):
+        from stages.postprocess.intervals import lip_report
+
+        def gap(person, shot, start):
+            return dict(action="audio_only", reason="missing_core_face_track", shot_id=shot, person_id=person,
+                        utterance_id="1", target_interval={"start": start, "end": start + .1})
+
+        plan = {"frames": 5, "fps": 10, "matching": {"accepted_replacement_ids": ["1"]}, "jobs": [
+            gap("a", "first", 0), gap("a", "second", .1), gap("b", "second", .2),
+            dict(action="tbdub", shot_id="second", person_id="a", utterance_ids=["1"]),
+        ]}
+        report = lip_report({"duration": .5, "frames": 5, "rendered": [{"start": .3, "end": .5}]}, plan, [])
+        self.assertEqual([span.get("context") for span in report["audio_only"]], ["shot_change", "tracking_failed", None])
+        self.assertTrue(all(span["reason"] == "missing_core_face_track" for span in report["audio_only"]))
+        self.assertEqual(report["rendered_frames"], 2)
+        self.assertEqual(report["lines"], {"dubbed": 1, "full": 0, "partial": 1})
+
     def test_audio_delivery_keeps_unmatched_voice_and_subtitles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

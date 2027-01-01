@@ -25,6 +25,10 @@ case "$TRANSLATION_BACKEND" in
     ;;
   vllm)
     if [[ ${DUB_STAGED:-0} == 1 ]]; then
+      if [[ -n ${DUB_SLEEP_TOKEN:-} ]]; then
+        export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+        set -- --enable-sleep-mode --middleware scripts.translation_cache.control "$@"
+      fi
       set -- --enforce-eager --kv-cache-memory-bytes $((1536 * 1024 * 1024)) --max-num-batched-tokens 1024 "$@"
     fi
     exec "${VLLM_BIN:-vllm}" serve "$MODEL_PATH" \

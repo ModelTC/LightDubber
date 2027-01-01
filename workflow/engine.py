@@ -47,11 +47,17 @@ def fingerprint(path):
     return {"sha256": digest.hexdigest(), "size": path.stat().st_size}
 
 
-def cached_outputs_available(cached):
-    return all(Path(path).is_file() and fingerprint(path) == cached["signatures"][name]
-               for name, path in cached["outputs"].items()) and all(
-                   Path(path).is_file() and Path(path).stat().st_size == size
-                   for path, size in cached.get("artifacts", {}).items())
+def cached_result(path, key):
+    try:
+        cached = read_json(path)
+        outputs = cached["outputs"]
+        if (cached["cache_key"] == key and outputs and
+                all(fingerprint(file) == cached["signatures"][name] for name, file in outputs.items()) and
+                all(Path(file).is_file() and Path(file).stat().st_size == size
+                    for file, size in cached.get("artifacts", {}).items())):
+            return cached
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def digest(value):
@@ -162,13 +168,14 @@ class Context:
     resolve_source: object
     canceled: object
     execute_call: object = None
+    workflow_dir: Path = None
 
     def call(self, role, module, function="run_stage", **parameters):
         if self.canceled():
             raise WorkflowCanceled
         python = self.config[f"{role}_python"]
         call = FunctionCall(module, function, serializable(parameters))
-        environment = native_environment(python, dict(os.environ))
+        environment = native_environment(python, dict(os.environ, DUB_STAGE_LOG=str(self.log)))
         if "gpu" in self.config:
             environment["CUDA_VISIBLE_DEVICES"] = str(self.config["gpu"])
         if self.execute_call is not None:
@@ -210,7 +217,7 @@ def implementation_signature(cls):
             "files": {str(path.relative_to(ROOT)): fingerprint(path) for path in sorted(files)}}
 
 
-def execute(graph, config, output_dir, resolve_source, emit=None, target=None, canceled=None, execute_call=None):
+def execute(graph, config, output_dir, resolve_source, emit=None, target=None, canceled=None, execute_call=None, imported=None):
     nodes, incoming, order = validate_graph(graph, target)
     root = Path(output_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -245,19 +252,21 @@ def execute(graph, config, output_dir, resolve_source, emit=None, target=None, c
             key = digest(signature)
             directory = root / "cache" / current / key
             result_path = directory / "result.json"
-            cached = read_json(result_path) if result_path.exists() else None
-            if cached and cached_outputs_available(cached):
+            if cached := cached_result(result_path, key):
                 state["nodes"][current] = {**cached, "status": "cached", "cache_key": key}
                 emit({"node_id": current, **state["nodes"][current]})
                 continue
             directory.mkdir(parents=True, exist_ok=True)
             attempt = directory / f"attempt-{time.time_ns()}"
             attempt.mkdir()
-            context = Context(config, attempt, attempt / "node.log", resolve_source, canceled, execute_call)
+            context = Context(config, attempt, attempt / "node.log", resolve_source, canceled, execute_call, root)
             state["nodes"][current] = {"status": "running", "cache_key": key, "log": str(context.log), "outputs": {}}
+            from runtime.progress import publish
+            publish(current, log=context.log)
             emit({"node_id": current, **state["nodes"][current]})
             started = time.monotonic()
-            outputs = serializable(cls().execute(context, inputs, node["params"]))
+            outputs = serializable(imported[current] if imported is not None else
+                                   cls().execute(context, inputs, node["params"]))
             if set(outputs) != {p["name"] for p in cls.outputs}:
                 raise RuntimeError(f"Node {node['type']} returned different ports than its schema")
             result = {"status": "succeeded", "outputs": outputs, "signatures": {name: fingerprint(path) for name, path in outputs.items()},

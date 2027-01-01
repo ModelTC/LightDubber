@@ -19,6 +19,7 @@ from runtime.clients import Translator
 from stages.speech import run as speech
 from stages.speech.model import APISpeechModel
 from stages.speech.review import dialogue_review_prompts
+from stages.speech.translation import timed_translation_prompt
 from stages.speech.utils import loudness_references, summarize_timings
 
 
@@ -211,6 +212,20 @@ class SpeechCacheTests(unittest.TestCase):
         self.assertEqual(resumed[0]["tts_raw_path"], rows[0]["tts_raw_path"])
         self.assertEqual(rows[1], other)
         self.assertEqual(len(self.backend.calls), 2)
+
+    def test_reply_uses_source_speakers_and_keeps_split_sentence_context(self):
+        speaker = {**self.record, "text": "我有事想和你说。"}
+        reply = {**speaker, "id": "u1", "speaker_id": "other", "text": "等一下。"}
+        rows = [speaker, reply]
+        prompt = timed_translation_prompt(reply, rows, "zh", "en")
+        self.assertIn("A: 我有事想和你说", prompt)
+        self.assertIn("B: [your line]", prompt)
+        self.assertNotIn(reply["target_text"], prompt)
+
+        reply["source_asr_text"] = "等一下。我先停车。"
+        prompt = timed_translation_prompt(reply, rows, "zh", "en")
+        self.assertIn(reply["source_asr_text"], prompt)
+        self.assertNotIn("[your line]", prompt)
 
     def test_rewrite_prompt_includes_prior_takes_and_context(self):
         other = {**self.record, "id": "u1", "text": "another turn"}

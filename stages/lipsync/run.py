@@ -9,9 +9,10 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Event
 
+from runtime.progress import publish
 from runtime.utils import write_json
-
 from stages.lipsync.model import TBDubModel
+from stages.lipsync.reuse import remember, render_profile, reuse, segment_key
 from stages.lipsync.pool import TBDubPool
 from stages.lipsync.utils import model_boxes, load_source_frames
 
@@ -84,16 +85,16 @@ def render_segment(job, plan, client, output, stop):
         raise
 
 
-def run_stage(*, plan, output_dir, server_url):
+def run_stage(*, plan, output_dir, server_url, cache=None):
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     # Two callers resuming the same directory share its receipts and checkpoint.
     with (output / ".render.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        render_plan(plan, output, TBDubPool(server_url))
+        render_plan(plan, output, TBDubPool(server_url), cache)
 
 
-def render_plan(plan, output, pool):
+def render_plan(plan, output, pool, cache=None):
     plan_bytes = Path(plan).read_bytes()
     plan = json.loads(plan_bytes)
     if plan["fps"] != 25:
@@ -108,17 +109,28 @@ def render_plan(plan, output, pool):
     if len({job["id"] for job in jobs}) != len(jobs):
         raise ValueError("Lip-sync jobs must have unique IDs within a render plan")
     pending = []
+    profile = render_profile(plan, request)
     for job in jobs:
         if job["id"] in finished:
             print(f"Retaining rendered {job['id']}", flush=True)
         elif job["action"] == "audio_only":
             finished[job["id"]] = {**job, "status": "audio_only", "frame_directory": None}
         else:
-            pending.append(job)
+            job.pop("segment_key", None)
+            if profile:
+                job["segment_key"] = segment_key(profile, job)
+            if retained := reuse(cache, job):
+                finished[job["id"]] = retained
+                print(f"Reusing unchanged lip sync {job['id']}", flush=True)
+            else:
+                pending.append(job)
     manifest.update(status="running", jobs=[finished[j["id"]] for j in jobs if j["id"] in finished])
     manifest.pop("error", None)
     write_json(manifest_path, manifest)
     if pending:
+        total = sum(job["action"] != "audio_only" for job in jobs)
+        completed = total - len(pending)
+        publish("render", completed, total)
         stop = Event()
         client = TBDubModel(pool, stop)
         error = None
@@ -134,8 +146,11 @@ def render_plan(plan, output, pool):
                         error = error or exc
                         continue
                     finished[result["id"]] = result
+                    remember(cache, result)
                     manifest["jobs"] = [finished[j["id"]] for j in jobs if j["id"] in finished]
                     write_json(manifest_path, manifest)
+                    completed += 1
+                    publish("render", completed, total)
                     if result["regions_only"]:
                         for name in ("input.mp4", "generated.mp4", "generated.paste.npz"):
                             (Path(result["frame_directory"]) / name).unlink(missing_ok=True)

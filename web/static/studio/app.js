@@ -86,10 +86,17 @@ class Studio {
       const list = await api.list();
       const rows = list.workflows;
       this.renderWorkflowOptions(rows);
-      const saved = localStorage.getItem('lightdubber-studio-workflow');
+      const review = new URLSearchParams(location.search).get('review');
+      const saved = review || localStorage.getItem('lightdubber-studio-workflow');
+      if (review && !rows.some(w => w.id === review)) throw new Error('找不到此校对工程');
       const selected = rows.find((w) => w.id === saved) || rows[0];
       if (selected) await this.load(selected.id);
       else await this.create('视频翻译', clone(this.template));
+      if (review) {
+        const dialogue = new URLSearchParams(location.search).get('edit') === 'dialogue';
+        const node = dialogue ? 'dialogue_edit' : 'translation_edit';
+        if (this.graph.nodes.some(n => n.id === node)) this.inspector.open(node, 'parameters');
+      }
     } catch (error) {
       $('save-status').textContent = '连接失败';
       $('node-library').append(el('div', { class: 'error-box', text: error.message }));
@@ -298,6 +305,14 @@ class Studio {
     $('workflow-name').value = workflow.name;
     $('workflow-select').value = id;
     localStorage.setItem('lightdubber-studio-workflow', id);
+    const review = new URLSearchParams(location.search).get('review');
+    if (review && review !== id) history.replaceState(null, '', location.pathname);
+    if (review) {
+      const brand = document.querySelector('.brand');
+      brand.href = review === id ? '/#review/' + encodeURIComponent(id) : '/studio';
+      brand.setAttribute('aria-label', review === id ? '返回校对' : 'LightDubber Studio');
+      brand.querySelector('span').innerHTML = review === id ? '返回校对' : 'LightDubber <b>Studio</b>';
+    }
     this.update();
     requestAnimationFrame(() => this.canvas.fit());
     if (workflow.latest_run) {
@@ -415,12 +430,15 @@ class Studio {
     const status = needsRun ? 'stale' : this.runState?.status || 'idle';
     const target = this.runGraph?.nodes.find(n => n.id === this.runState?.target);
     const label = status === 'succeeded' && target ? `已运行至${this.catalog.get(target.type).title}` : statusText(status);
+    const activity = this.running && this.runState?.activity;
+    $('run-state').title = activity?.detail || '';
     $('run-state').className = `run-state ${status}`;
     $('run-state').replaceChildren(
       el('i'),
-      document.createTextNode(status === 'idle' ? '就绪' : label)
+      document.createTextNode(status === 'idle' ? '就绪' : activity?.label || label)
     );
     $('run-progress').hidden = !this.running;
+    $('run-detail').textContent = activity?.detail || '';
     const states = Object.values(this.runState?.nodes || {});
     const finished = states.filter((n) =>
       ['succeeded', 'cached', 'completed', 'complete', 'skipped'].includes(n.status)

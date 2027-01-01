@@ -1,5 +1,6 @@
 """Describe the configured pipeline in the classic web interface and job reports."""
 
+import os
 from pathlib import Path
 
 from stages.checkpoints import FP8_WEIGHTS, is_packed, sam_weights
@@ -11,7 +12,7 @@ PROFILE_LABEL = "视频翻译"
 def model_list(config):
     translation = {"lightllm": "LightLLM", "vllm": "vLLM", "openai_compatible": "API",
                    "adapter": "Adapter"}[config["translation_backend"]]
-    tts = {"qwen3tts": "Qwen3-TTS 1.7B Base", "lightx2v": "Fish Audio S2 Pro · LightX2V API",
+    tts = {"qwen3tts": "Qwen3-TTS 1.7B Base", "lightx2v": "LightX2V API",
            "openai_compatible": f"{config['tts_model']} · API"}[config["tts_backend"]]
     return [{"stage": stage, "name": name} for stage, name in (
         ("原文识别", "Qwen3-ASR-1.7B"), ("词时间", "Qwen3-ForcedAligner-0.6B"),
@@ -45,8 +46,14 @@ def service_profile(config):
             validate_qwen_assets(Path(config["tts_model"]))
         except FileNotFoundError:
             missing.append("Qwen3-TTS 1.7B Base")
-    models = model_list(config)
-    return {"id": PROFILE_ID, "label": PROFILE_LABEL, "models": models,
+    translation = Path(config["translation_model"]).name
+    if translation == "qwen35-dubbing" and config["translation_backend"] in ("lightllm", "vllm"):
+        translation = Path(os.getenv("TRANSLATION_MODEL_PATH") or "Qwen3.5-9B").name
+    tts = "LightX2V API" if config["tts_backend"] == "lightx2v" else Path(config["tts_model"]).name
+    if tts == "Qwen3-TTS-12Hz-1.7B-Base":
+        tts = "Qwen3-TTS"
+    return {"id": PROFILE_ID, "label": PROFILE_LABEL, "models": model_list(config),
+            "dubbing_models": [translation, tts],
             "available": not missing,
             "reason": "尚未就绪：" + "、".join(missing) if missing else ""}
 

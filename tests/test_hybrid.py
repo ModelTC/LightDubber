@@ -3,9 +3,10 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from scripts.hybrid import check_report, cloud_request, download, run
+from scripts.hybrid import cloud_request, download, run
 from scripts.platform_api import Client, probe
 from stages.postprocess.subtitles import read_subtitles, write_jsonl
 
@@ -67,10 +68,13 @@ class DeliveryTests(unittest.TestCase):
             self.client.run({}, self.media, self.receipt, yes=True)
         self.assertEqual([c.args[0] for c in self.client.call.call_args_list], ["task/submit", "task/query"])
 
-    @patch("scripts.hybrid.download")
-    def test_local_dub_receipt_only_resumes_the_same_language(self, download):
+    def cloud_video(self, report):
+        outputs = {"video": "dubbed", "lipsync_report": json.dumps(report)}
+        self.client.call.return_value = {**self.complete, "outputs": outputs}
+        self.client.download = Mock(side_effect=lambda data, path, **kwargs: path.write_text(data))
+
+    def test_local_dub_receipt_only_resumes_the_same_language(self):
         import sys
-        from types import SimpleNamespace
 
         args = SimpleNamespace(command="translate", video=self.video, to="en", dub="local", lipsync="api",
                                output=self.video.with_name("dub.mp4"), receipt=None, api_url=None,
@@ -81,7 +85,7 @@ class DeliveryTests(unittest.TestCase):
             write_jsonl(args.output.with_suffix(".jsonl"), [{"start": 0, "end": 1, "text": "Hello"}])
             return True
 
-        self.client.call.return_value = self.complete
+        self.cloud_video({"rendered": [{}], "audio_only": []})
         with patch("scripts.hybrid.Client", return_value=self.client), patch("scripts.hybrid.local", side_effect=dub) as local:
             run(args, sys.executable, 18320)
             args.yes = False
@@ -90,7 +94,7 @@ class DeliveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "language"):
                 run(args, None, 18320)
         local.assert_called_once()
-        self.assertEqual(download.call_count, 2)
+        self.assertEqual(self.client.download.call_count, 2)
         self.assertNotIn("local_target", self.client.call.call_args_list[0].args[1])
         self.assertEqual([c.args[0] for c in self.client.call.call_args_list], ["task/submit", "task/query", "task/query"])
 
@@ -145,14 +149,16 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"original")
         self.assertEqual(self.client.http.open.call_args.args, (self.client.base + "/assets/task/result?name=audio",))
 
-    def test_interrupted_download_resumes_at_first_missing_byte(self):
+    @patch("scripts.platform_api.time.sleep")
+    def test_interrupted_download_resumes_at_first_missing_byte(self, _):
         from io import BytesIO
+        from urllib.error import HTTPError
         first = BytesIO(b"abc")
         first.headers = {"Content-Length": "6", "Accept-Ranges": "bytes"}
         second = BytesIO(b"def")
         second.headers = {"Content-Range": "bytes 3-5/6"}
         second.status = 206
-        self.client.http.open = Mock(side_effect=[first, second])
+        self.client.http.open = Mock(side_effect=[first, HTTPError("", 500, "", {}, BytesIO()), second])
         self.client.download({"url": "/assets/task/result?name=video"}, self.video)
         self.assertEqual(self.video.read_bytes(), b"abcdef")
         request = self.client.http.open.call_args.args[0]
@@ -181,7 +187,6 @@ class DeliveryTests(unittest.TestCase):
     @patch("scripts.platform_api.time.sleep")
     def test_refresh_only_downloads_from_the_original_task(self, _):
         from io import BytesIO
-        from types import SimpleNamespace
         from urllib.error import HTTPError
 
         args = SimpleNamespace(command="translate", video=self.video, to="en", dub="seed", lipsync="off",
@@ -249,7 +254,6 @@ class DeliveryTests(unittest.TestCase):
             self.assertNotIn("url", self.receipt.read_text())
 
     def test_hosted_and_mixed_delivery(self):
-        from types import SimpleNamespace
         args = SimpleNamespace(command="translate", to="en", dub="seed", output_type="video",
                                lipsync="api", include=["audio"], custom_subtitle=None, dubbing_config=None)
         hosted = cloud_request(args)
@@ -280,6 +284,15 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cue 2"):
             read_subtitles(target)
 
-    def test_empty_render_exits_with_failure(self):
-        with self.assertRaisesRegex(RuntimeError, "No lip movement"):
-            check_report({"rendered": [], "audio_only": [{"start": 0, "end": 1}]})
+    def test_cli_reports_empty_render_after_saving_the_dub(self):
+        report = {"rendered": [], "audio_only": [{"start": 0, "end": 1}]}
+        self.cloud_video(report)
+        args = SimpleNamespace(command="lipsync", video=self.video, lipsync="api", audio=self.video.with_suffix(".wav"),
+                               output=self.video.with_suffix(".lipsync.mp4"), receipt=None, api_url=None,
+                               quote=False, retry_failed=False, yes=True)
+        args.audio.write_bytes(b"mix")
+        with patch("scripts.hybrid.Client", return_value=self.client):
+            with self.assertRaisesRegex(RuntimeError, "No lip movement"):
+                run(args, None, None)
+        self.assertEqual(args.output.read_text(), "dubbed")
+        self.assertEqual(json.loads(args.output.with_suffix(".json").read_text()), report)

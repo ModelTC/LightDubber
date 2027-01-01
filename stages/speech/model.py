@@ -17,9 +17,11 @@ import numpy as np
 import soundfile as sf
 
 from runtime.clients import LightX2VSpeechSynthesizer, SpeechSynthesizer
+from runtime.config import LIGHTX2V_TTS_MODEL
 from runtime.execution import call_function
 from runtime.languages import DUBBING_LANGUAGES
 from runtime.models import get
+from runtime.progress import publish, snapshot
 from runtime.utils import file_signature as signature
 from runtime.utils import read_json, write_json
 from stages.checkpoints import FP8_MANIFEST, is_packed
@@ -130,6 +132,9 @@ class QwenSpeechModel:
         # Each microbatch is a separate dispatch, so another video can use the GPU
         # between takes. Group membership includes completed rows for exact resume.
         targets = set(request.get("target_paths", ()))
+        generation = snapshot(os.getenv("DUB_STAGE_LOG"))
+        step = "retake" if generation.get("step") == "retake" else "tts"
+        selected = [r for r in request["rows"] if not targets or r["path"] in targets]
         for indices in qwen_batches(request):
             if not any(pending_qwen(request["rows"][index], targets) for index in indices):
                 continue
@@ -138,6 +143,7 @@ class QwenSpeechModel:
                 call_function(self.config.tts_python, "stages.speech.model", "qwen_worker",
                               {"request_path": str(request_path), "row_indices": indices},
                               env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}, check=True)
+                publish(step, sum(Path(row["path"]).is_file() for row in selected), len(selected))
             finally:
                 record_timing(request_path.parent, "qwen_microbatch", time.perf_counter() - started, len(indices))
 
@@ -158,11 +164,12 @@ class APISpeechModel:
         client = SpeechSynthesizer(self.config.tts_url, self.name, self.config.tts_voice,
                                    self.config.tts_api_key_env)
         try:
-            for row in request["rows"]:
+            for done, row in enumerate(request["rows"], 1):
                 output = Path(row["path"])
                 if output.is_file():
                     continue
                 write_api_audio(client(row["text"]), output)
+                publish("tts", done, len(request["rows"]))
         finally:
             client.close()
 
@@ -188,7 +195,7 @@ class LightX2VSpeechModel:
     def __init__(self, config):
         self.name = config.tts_model
         self.reference_mode = "in_context"
-        self.identity = {"backend": "lightx2v", "model": self.name, "provider": "fish_s2",
+        self.identity = {"backend": "lightx2v", "model": self.name, "provider": LIGHTX2V_TTS_MODEL,
                          "url": config.tts_url.rstrip("/"), "api_key_env": config.tts_api_key_env}
 
     def clone_voice(self, client, cache_dir, reference, text, language):
@@ -218,7 +225,7 @@ class LightX2VSpeechModel:
         client = LightX2VSpeechSynthesizer(self.identity["url"], self.identity["api_key_env"])
         speaker_ids = {}
         try:
-            for row in pending:
+            for done, row in enumerate(pending, 1):
                 reference = Path(row["reference"])
                 text = row.get("reference_text", "")
                 locale = self.locales[row.get("reference_language") or request["source_language"]]
@@ -227,6 +234,7 @@ class LightX2VSpeechModel:
                     speaker_ids[key] = self.clone_voice(client, cache_dir, *key)
                 output = Path(row["path"])
                 write_api_audio(client(row["text"], speaker_ids[key], target_language), output)
+                publish("tts", done, len(pending))
         finally:
             client.close()
 

@@ -16,14 +16,23 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def check_weights(root, local=True, *, verify=False):
+def manifest(local=True):
+    entries = json.loads(CHECKSUMS.read_text())
+    return {name: item for name, item in entries.items()
+            if local or not name.startswith(("Qwen3.5-9B/", "Qwen3-TTS-"))}
+
+
+def check_weights(root, local=True, *, verify=False, progress=None):
     problems = []
-    for name, (size, checksum) in json.loads(CHECKSUMS.read_text()).items():
-        if not local and name.startswith(("Qwen3.5-9B/", "Qwen3-TTS-")):
-            continue
+    for name, (size, checksum) in manifest(local).items():
         path = root / name
-        if not path.is_file():
-            problems.append(name)
-        elif path.stat().st_size != size or (verify and sha256(path) != checksum):
-            problems.append(f"{name} (corrupt, move it aside before retrying)")
+        try:
+            if not path.is_file():
+                problems.append(name)
+            elif path.stat().st_size != size or (verify and sha256(path) != checksum):
+                problems.append(f"{name} (wrong size or SHA-256)")
+            elif progress:
+                progress(name, size)
+        except OSError as error:
+            problems.append(f"{name} (cannot read: {type(error).__name__})")
     return problems

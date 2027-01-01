@@ -120,7 +120,8 @@ TRANSLATION_GPU=0 TBDUB_GPUS=1 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.
 
 - **并发任务**　用 `DUB_GPUS=2,3` 增加处理视频的显卡。`DUB_JOBS_PER_GPU` 设置每张卡的任务数上限，旧脚本默认 4，新单卡入口默认 1。等待其他阶段的任务也会占用名额。提高并发前先测整机显存峰值。
 - **口型服务副本**　`TBDUB_GPUS=1,4` 启动两个独立副本，每个占用一对端口，从 18441/18442 开始递增。将一个模型拆到多张卡上需要另行配置。
-- **分阶段加载模型**　全本地部署使用 [`./lightdubber start --low-vram`](installation.zh-CN.md#low-vram)。仅设置 `DUB_LOW_VRAM=1` 时，翻译服务仍会常驻显存。
+- **分阶段加载模型**　全本地部署使用 [`./lightdubber start --low-vram`](installation.zh-CN.md#low-vram)。统一入口和 Docker 也接受 `DUB_LOW_VRAM=1`。旧版 `scripts/serve.sh` 单独设置该变量时，翻译服务仍会常驻显存。
+- **超长台词改译**　低显存模式下，若可用内存至少有 32 GiB（含容器内存限制），本地配音期间可将 vLLM 权重暂存到主机内存。可用内存不足或设置 `DUB_REUSE_TRANSLATOR=0` 时，需要改译再加载模型。
 - **共用一张卡**　`DUB_LOW_VRAM` 协调人声分离与口型同步的显存占用。独立进程使用同一张卡时，`DUB_VRAM_LOCK` 要指向同一个锁文件。序列并行不适用此设置。
 - **专用 FP8 权重**　`scripts/serve_gpu.py` 使用[独立的 FP8 配置](../configs/tbdub_fp8_l40s.json)和专用权重，可能需要申请访问权限，并另装兼容的注意力内核。请与单卡示例的公开 Student 权重分目录存放。
 
@@ -160,7 +161,7 @@ mkdir -p outputs/attached
 DUB_GPUS=2 DUB_JOBS_PER_GPU=1 bash scripts/serve.sh local --config outputs/attached/config.json
 ```
 
-- **启动校对界面**　将最后一行的 `local` 换成 `studio`。旧脚本的 Studio 默认端口为 18321。
+- **试译视频**　打开[工作台](http://127.0.0.1:18320/)，[试译一段漫剧并校对配音](workbench.zh-CN.md)。
 - **连接已有服务**　用 `--config` 指定配置。按 Ctrl+C 只会关闭当前进程启动的服务。
 - **使用 LightLLM**　单独运行 `bash scripts/install.sh --translation lightllm`，设置 `LIGHTLLM_PYTHON` 和 `TRANSLATION_BACKEND=lightllm`，并在配置文件中选择同一后端。
 
@@ -182,13 +183,13 @@ DUB_GPUS=2 bash scripts/serve.sh api --config config.local.json
 
 ## 任务队列、日志与访问控制
 
-- **任务队列**　三个入口分别使用 `outputs/local/data`、`outputs/api/data` 和 `outputs/studio/data`。用 `DUB_DATA_DIR` 指定其他目录。多个实例同时运行时，队列目录必须分开。实际配置和运行记录见 `outputs/<模式>/latest/`。
-- **任务日志**　工作台先查 `data/worker_slot<编号>.log`、`data/model_scheduler.log` 和 `data/jobs/<任务号>/pipeline.log`。Studio 先看节点日志，再查 `studio/data/workflows/<工作流号>/runs/<运行号>/worker.log`。
+- **任务队列**　翻译和校对任务共用同一后端的队列。全本地使用 `outputs/local/data`，API 后端使用 `outputs/api/data`。用 `DUB_DATA_DIR` 指定其他目录。多个实例同时运行时，队列目录必须分开。实际配置和运行记录见 `outputs/<模式>/latest/`。
+- **任务日志**　普通翻译任务先查 `data/worker_slot<编号>.log`、`data/model_scheduler.log` 和 `data/jobs/<任务号>/pipeline.log`。校对任务可查 `data/workflows/<工作流号>/runs/<运行号>/worker.log`。
 - **批处理与耗时**　工作台的模型共享显卡。配音时，生成预算接近的句子会分到同一批。取消任务后，当前批次可能仍会执行完。`timings.json` 中的 `translation` 是各次请求耗时之和，`translation_wall` 是并发批次的实际耗时。
 - **字幕时间**　字幕与最终配音对齐。无法逐字对齐时保留文本分段，原声的逐字时间不能直接用于译音。
 - **访问权限**　个人使用建议通过 SSH 转发。旧脚本的 `--public` 可通过 cloudflared 公开网页。持有链接的人能提交任务，消耗你的算力和 API 额度。启用前请配置访问控制。
 
-[安装与排错](installation.zh-CN.md#logs) · [校对工作流](studio.md) · [测试范围](verification.zh-CN.md)
+[安装与排错](installation.zh-CN.md#logs) · [校对台词](workbench.zh-CN.md#review) · [测试范围](verification.zh-CN.md)
 
 <a id="code"></a>
 
@@ -201,7 +202,7 @@ DUB_GPUS=2 bash scripts/serve.sh api --config config.local.json
 | 谁说了哪句台词 | [识别和对齐](../stages/recognition/)、[人物和镜头](../stages/speakers/) |
 | 台词、声音和环境音 | [对白分离](../stages/separation/)、[翻译和配音](../stages/speech/)、[混音和合成](../stages/postprocess/) |
 | 说话人选脸与画面合成 | [口型计划](../stages/lipsync/)、[导出](../stages/postprocess/run.py) |
-| 节点和缓存 | [默认工作流](../workflow/templates.py)、[执行器](../workflow/engine.py)、[Studio](../studio/) |
+| 节点和缓存 | [默认工作流](../workflow/templates.py)、[执行器](../workflow/engine.py)、[校对服务](../studio/) |
 
 在仓库根目录运行以下两条测试命令。语音合成依赖独立环境，第二条命令会补跑主环境跳过的语音测试。
 

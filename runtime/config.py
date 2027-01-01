@@ -35,7 +35,7 @@ def normalize_config(config):
         defaults = {**defaults, "tts_url": "https://x2v.light-ai.top", "tts_api_key_env": "LIGHTX2V_API_KEY",
                     "tts_model": LIGHTX2V_TTS_MODEL}
         if config.get("tts_model", LIGHTX2V_TTS_MODEL) != LIGHTX2V_TTS_MODEL:
-            raise ValueError(f"LightX2V TTS supports {LIGHTX2V_TTS_MODEL}; remove or correct tts_model")
+            raise ValueError("Remove tts_model to use the default LightX2V voice service")
     config = {**defaults, **config}
     config.pop("s3fd_repo", None)
     config.pop("transition_seconds", None)  # Older configurations supplied a time fade for paste-back.

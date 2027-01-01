@@ -19,22 +19,22 @@ DUBBING_LANGUAGES = {
 }
 
 SOURCE_LANGUAGES = {**DUBBING_LANGUAGES, "yue": "Cantonese"}
-_CATALOG_PATH = Path(__file__).resolve().parents[1] / "configs" / "fish_target_languages.json"
+_CATALOG_PATH = Path(__file__).resolve().parents[1] / "configs" / "cloud_target_languages.json"
 
 
 @lru_cache(maxsize=1)
-def _fish_targets():
+def _cloud_targets():
     return json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
 
 
 def target_languages(backend):
-    return _fish_targets() if backend == "lightx2v" else DUBBING_LANGUAGES
+    return _cloud_targets() if backend == "lightx2v" else DUBBING_LANGUAGES
 
 
 def language_name(code):
     if code in SOURCE_LANGUAGES:
         return SOURCE_LANGUAGES[code]
-    return _fish_targets()[code]
+    return _cloud_targets()[code]
 
 
 LANGUAGE_LABELS = {

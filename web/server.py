@@ -23,25 +23,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from runtime.config import ROOT, load_config
 from runtime.languages import target_languages, SOURCE_LANGUAGES
+from runtime.progress import STAGES, activity
 from runtime.scheduler import socket_name
+from runtime.utils import write_json
 from web.service_profile import PROFILE_LABEL, job_models, service_profile
 from web.store import Settings, Store
-from web.uploads import STATIC, VIDEO_EXTENSIONS, create_upload_app, require_upload_space
+from web.uploads import STATIC, VIDEO_EXTENSIONS, create_upload_app, probe_video, require_upload_space
 
 ARTIFACTS = {"mixed.wav", "final.mp4", "comparison.mp4", "source.txt", "translated.txt", "translated.srt", "report.json"}
-STAGES = {
-    "prepare": "准备视频", "vision": "定位人物和说话画面", "identity": "关联人物身份",
-    "fusion": "绑定人物与台词", "source_separation": "分离对白和背景音",
-    "source_timing": "校验对白时间", "speech": "翻译与配音", "audio_mix": "保留背景并混音",
-    "target": "准备口型片段", "rois": "准备人物编辑区域", "render": "生成同步口型",
-    "compose": "拼接视频", "adaptive_duration": "按配音调整画面时长", "report": "整理结果报告",
-    "audio_nemotron3": "识别对白与说话人",
-    "speaker_diarization": "识别原声和配音中的说话人",
-    "speaker_vision": "定位原片说话人",
-}
 PROGRESS_STAGES = ["prepare", "vision", "identity", "audio_nemotron3", "fusion", "source_separation",
                    "source_timing", "speech", "audio_mix", "target", "rois", "render", "compose", "report"]
 STATS = ("translated", "preserved_original", "lip_edited", "partial_lip_edited", "audio_only")
+
+
+class Retarget(BaseModel):
+    target_language: str
 
 
 class Cue(BaseModel):
@@ -105,6 +101,18 @@ def result_video_name(row, state):
     return "final" + (suffix if suffix in VIDEO_EXTENSIONS else ".bin")
 
 
+def resume_after_detection(output, row):
+    state = read_json(output / "run.json")
+    if state.get("result_mode") != "passthrough_original" or state["detected_source_language"] == row["target_language"]:
+        return
+    # Keep only language-independent checkpoints. A passthrough result includes a copy of the original.
+    for name in ARTIFACTS | {result_video_name(row, state)}:
+        (output / name).unlink(missing_ok=True)
+    state["request"]["config"]["target_language"] = row["target_language"]
+    completed = [step for step in state["completed"] if step in ("prepare", "audio_nemotron3")]
+    write_json(output / "run.json", {"request": state["request"], "completed": completed, "status": "running"})
+
+
 def completed_details(row, state, report, output):
     details = {"result_video_file": result_video_name(row, state),
                "stats": {key: report.get(key, 0) for key in STATS},
@@ -147,30 +155,6 @@ def completed_details(row, state, report, output):
     return details
 
 
-def probe_video(path, settings, *, require_audio=True, audio_only=False):
-    try:
-        result = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-                                 "-format_whitelist", "mov,matroska,webm,avi,wav,mp3,flac,ogg",
-                                 "-show_streams", "-show_format", "-of", "json", str(path)],
-                                capture_output=True, timeout=20, check=True)
-        media = json.loads(result.stdout)
-        streams = media["streams"]
-        if require_audio and not any(stream["codec_type"] == "audio" for stream in streams):
-            raise ValueError("missing audio")
-        stream = next(s for s in streams if s["codec_type"] == ("audio" if audio_only else "video"))
-        if not audio_only and min(stream["width"], stream["height"]) <= 0:
-            raise ValueError("invalid dimensions")
-        duration = float(media["format"]["duration"] if require_audio and not audio_only
-                         else stream.get("duration") or media["format"]["duration"])
-        if not math.isfinite(duration) or duration <= 0:
-            raise ValueError("invalid media")
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration, TypeError):
-        raise HTTPException(422, "无法读取所需的音视频轨道") from None
-    if settings.max_duration_seconds > 0 and duration > settings.max_duration_seconds:
-        raise HTTPException(422, f"视频最长支持 {settings.max_duration_seconds:g} 秒")
-    return duration
-
-
 class Worker:
     def __init__(self, store):
         self.store = store
@@ -186,6 +170,7 @@ class Worker:
         self.model_socket = socket_name(self.settings.data_dir)
         self.threads = []
         self.lock_file = None
+        self.studio = None
 
     def start(self):
         # 一个 HTTP 进程管理整个 GPU 池，不能再由 uvicorn 复制模型。
@@ -207,6 +192,8 @@ class Worker:
             placeholders = ",".join("?" for _ in self.settings.gpus)
             db.execute(f"UPDATE jobs SET assigned_gpu=NULL WHERE status='queued' AND assigned_gpu IS NOT NULL "
                        f"AND assigned_gpu NOT IN ({placeholders})", self.settings.gpus)
+            if self.studio:
+                db.execute("UPDATE workflow_runs SET status='interrupted' WHERE status IN ('preparing','running','queued','canceling')")
         self.store.recover_cleanup()
         thread = threading.Thread(target=self.start_models, name="model-scheduler", daemon=True)
         self.threads.append(thread)
@@ -252,6 +239,8 @@ class Worker:
     def close(self):
         self.stop.set()
         self.wakeup.set()
+        if self.studio:
+            self.studio.close()
         with self.process_lock:
             processes = list(self.processes.values())
         for process in processes:
@@ -280,12 +269,37 @@ class Worker:
             pass
         process.wait(timeout=5)
 
+    def resume(self, job_id, owner):
+        store = self.store
+        store.job(job_id, owner)
+        root = store.output(job_id).parent
+        with self.process_lock, store.connection(write=True) as db:
+            row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+            if not row:
+                raise HTTPException(404, "任务不存在")
+            status = row["status"]
+            if status in ("translated", "failed", "canceled"):
+                if job_id in self.active_jobs.values():
+                    raise HTTPException(503, "上次任务正在结束")
+                store.capacity(db, owner)
+                if status == "translated" and (root / "translate-only").exists():
+                    (root / "translate-only").replace(root / "finish-only")
+                if not (root / "finish-only").is_file():
+                    inputs = (row["upload_id"], row["audio_upload_id"])
+                    if (row["dubbing_input"] or row["delivery"] is not None or status == "translated"
+                            or any(not store.upload_path(uid).is_file() for uid in inputs if uid)):
+                        raise HTTPException(409, "任务所需的素材已不可用")
+                (root / ".cancel").unlink(missing_ok=True)
+                db.execute("UPDATE jobs SET status='queued', error='', recoveries=0, updated_at=? WHERE id=?",
+                           (time.time(), job_id))
+        self.wakeup.set()
+
     def cancel(self, job_id, owner):
         row = self.store.job(job_id, owner)
         with self.process_lock:
             process = next((self.processes[slot] for slot, active in self.active_jobs.items() if active == job_id), None)
             with self.store.connection(write=True) as db:
-                changed = db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND status IN ('queued','running','translated')", (time.time(), job_id)).rowcount
+                changed = db.execute("UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND owner=? AND status IN ('queued','running','translated')", (time.time(), job_id, owner)).rowcount
                 if not changed:
                     return
                 if row["delivery"] is not None and process is not None:
@@ -313,6 +327,10 @@ class Worker:
         with self.store.connection(write=True) as db:
             row = db.execute("SELECT j.*, u.filename FROM jobs j JOIN uploads u ON u.id=j.upload_id "
                              "WHERE j.status='queued' ORDER BY j.created_at LIMIT 1").fetchone()
+            if self.studio:
+                gpu = self.settings.gpus[slot % len(self.settings.gpus)]
+                if run := self.studio.claim(db, gpu, row["created_at"] if row else math.inf):
+                    return run
             if row is not None:
                 # Retain the original request identity when resuming. GPU stages
                 # themselves are dynamically dispatched and have no job affinity.
@@ -342,6 +360,8 @@ class Worker:
             if self.stop.is_set() or self.store.job(job_id)["status"] == "canceled":
                 return
             self.store.output(job_id).parent.mkdir(exist_ok=True, mode=0o700)
+            if row["delivery"] is None and row["source_language"] == "auto" and row["output_mode"] == "dubbing":
+                resume_after_detection(self.store.output(job_id), row)
             self.active_jobs[slot] = job_id
             process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
@@ -384,7 +404,9 @@ class Worker:
                 count = len(incomplete.get("missing_dialogue", []))
                 error = f"{count} 句译音在语速上限内放不进原时间线。请检查台词或尝试其他目标语种。"
             else:
-                error = f"处理失败（{STAGES.get(state.get('stage'), '任务初始化或交付')}），请联系管理员查看服务日志"
+                stage = STAGES.get(state.get("stage"), "任务初始化或交付")
+                resume = "点击「继续处理」可复用已完成的步骤。" if delivery is None and not row["dubbing_input"] else ""
+                error = f"「{stage}」未完成。{resume}请检查磁盘空间和服务日志。"
         with self.process_lock:
             with self.store.connection(write=True) as db:
                 db.execute("UPDATE jobs SET status=?, error=?, delivery=?, updated_at=? WHERE id=? AND status='running'",
@@ -423,6 +445,14 @@ class Worker:
                         if row is None:
                             self.wakeup.wait(1)
                             continue
+                        if "workflow_id" in row.keys():
+                            run, row = row, None
+                            with self.process_lock:
+                                self.active_jobs[slot] = run["id"]
+                            self.studio.run(run)
+                            with self.process_lock:
+                                self.active_jobs.pop(slot, None)
+                            continue
                         self.run_one(row, slot, process)
                         row = None
             except Exception:
@@ -452,7 +482,7 @@ class Worker:
             self.stop.wait(1)
 
 
-def create_app(settings=None, start_worker=True):
+def create_app(settings=None, start_worker=True, *, enable_studio=False):
     settings = settings or Settings()
     store = Store(settings)
     worker = Worker(store)
@@ -479,6 +509,11 @@ def create_app(settings=None, start_worker=True):
 
     app = create_upload_app(store, profile, worker.status, lifespan, targets)
     app.state.worker = worker
+    review = config["tts_backend"] == "qwen3tts" and not adapter and not settings.keep_final_only
+    if enable_studio or review:
+        from studio.import_job import available
+        from studio.server import mount
+        mount(app, store, worker, review)
 
     def public_job(row):
         output = store.output(row["id"])
@@ -486,22 +521,35 @@ def create_app(settings=None, start_worker=True):
         stage = state.get("stage", "") if row["status"] != "queued" else ""
         completed = set(state.get("completed", []))
         stage_order = state.get("stage_order", PROGRESS_STAGES)
-        progress = round(100 * len(completed.intersection(stage_order)) / len(stage_order))
+        finished = len(completed.intersection(stage_order))
+        progress = round(100 * finished / max(1, len(stage_order)))
         compact = row["delivery"] is not None
         files = {} if compact else {"source": f"/api/jobs/{row['id']}/source"}
         with store.connection() as db:
             queue_position = db.execute("SELECT count(*) FROM jobs WHERE status='queued' AND created_at<=?", (row["created_at"],)).fetchone()[0] if row["status"] == "queued" else 0
         public = {key: row[key] for key in ("id", "status", "filename", "source_language", "target_language", "output_mode", "profile", "duration_mode", "duration", "created_at", "updated_at", "error")} | {
+            "stages_done": finished, "stages_total": len(stage_order),
             "stage": stage, "stage_label": STAGES.get(stage, "等待处理"), "progress": progress,
             "sync_lips": bool(row["sync_lips"]), "queue_position": queue_position, "stats": {}, "files": files,
             "profile_label": "视频对口型" if row["output_mode"] == "lipsync" else PROFILE_LABEL,
             "models": job_models(state, profile, row["output_mode"]),
         }
+        if row["output_mode"] == "archive":
+            files["video"] = files.pop("source")
+            public.update(profile_label="导入成片", result_video_file="video", progress=100, can_review=False)
+            return public
+        public["can_resume"] = (not compact and not row["dubbing_input"] and row["status"] in ("failed", "canceled")
+                                and store.upload_path(row["upload_id"]).is_file())
+        if row["status"] == "running":
+            log = output / state["stage_log"] if state.get("stage_log") else None
+            public["activity"] = activity(log, stage, row["updated_at"])
+            public["stage_label"] = public["activity"]["label"]
         if compact and row["status"] == "succeeded" and row["upload_status"] != "released":
-            public.update(status="running", stage="report", stage_label="正在清理临时文件", progress=99)
+            public.update(status="running", stage="report", stage_label="正在清理临时文件")
         elif row["status"] == "succeeded":
             details = (json.loads(row["delivery"]) if compact else
                        completed_details(row, state, read_json(output / "report.json"), output))
+            public["can_review"] = bool(review and available(row, output))
             public.update(details, stage="report", stage_label=STAGES["report"], progress=100)
             result_name = details.get("result_video_file") or details["result_audio_file"]
             allowed = {"source.txt", "translated.txt", "translated.srt", "mixed.wav", result_name} if compact else ARTIFACTS | {result_name}
@@ -526,7 +574,9 @@ def create_app(settings=None, start_worker=True):
 
     @app.post("/api/jobs", status_code=201)
     def submit_job(body: JobInput, request: Request):
-        owner = store.session(request, mutate=True)
+        return enqueue(body, store.session(request, mutate=True), request.headers)
+
+    def enqueue(body, owner, headers=None):
         lipsync = body.output_mode == "lipsync"
         if body.output_type == "audio":
             if "sync_lips" in body.model_fields_set and body.sync_lips:
@@ -608,8 +658,8 @@ def create_app(settings=None, start_worker=True):
                 inputs = store.output(job_id).parent / "dubbing-input"
                 inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
                 try:
-                    adapter.prepare(config, body, request.headers, store.upload_path(body.upload_id), inputs)
-                    if body.dubbing_input == "speech" and request.headers.get("X-Dub-Stage") == "translate":
+                    adapter.prepare(config, body, headers, store.upload_path(body.upload_id), inputs)
+                    if body.dubbing_input == "speech" and headers.get("X-Dub-Stage") == "translate":
                         (inputs.parent / "translate-only").touch()
                 except Exception:
                     store.release_inputs(job_id)
@@ -622,32 +672,37 @@ def create_app(settings=None, start_worker=True):
     def list_jobs(request: Request):
         owner = store.session(request)
         with store.connection() as db:
-            rows = db.execute("SELECT j.*,u.filename,u.status AS upload_status FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.owner=? ORDER BY created_at DESC LIMIT 50", (owner,)).fetchall()
+            rows = db.execute("SELECT j.*,u.filename,u.status AS upload_status FROM jobs j JOIN uploads u ON u.id=j.upload_id WHERE j.owner=? ORDER BY created_at DESC", (owner,)).fetchall()
         return {"jobs": [public_job(row) for row in rows], "service": worker.status()}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str, request: Request):
         return public_job(store.job(job_id, store.session(request)))
 
+    @app.post("/api/jobs/{job_id}/retranslate", status_code=202)
+    def retranslate(job_id: str, body: Retarget, request: Request):
+        owner = store.session(request, mutate=True)
+        with worker.process_lock, store.connection(write=True) as db:
+            row = store.job(job_id, owner)
+            output = store.output(job_id)
+            if (not review or row["status"] != "succeeded" or row["delivery"] is not None
+                    or row["source_language"] != "auto" or row["output_mode"] != "dubbing"
+                    or job_id in worker.active_jobs.values()
+                    or read_json(output / "run.json").get("result_mode") != "passthrough_original"
+                    or read_json(output / "report.json").get("translation_skipped") != "auto_detected_same_as_target"):
+                raise HTTPException(409, "当前任务无法更换目标语言")
+            if body.target_language not in targets or body.target_language == row["target_language"]:
+                raise HTTPException(422, "请选择其他目标语言")
+            store.capacity(db, owner)
+            db.execute("UPDATE jobs SET target_language=?,status='queued',error='',recoveries=0,updated_at=? WHERE id=?",
+                       (body.target_language, time.time(), job_id))
+        worker.wakeup.set()
+        return public_job(store.job(job_id, owner))
+
     @app.post("/api/jobs/{job_id}/continue")
     def continue_job(job_id: str, request: Request):
         owner = store.session(request, mutate=True)
-        store.job(job_id, owner)
-        root = store.output(job_id).parent
-        with worker.process_lock, store.connection(write=True) as db:
-            status = db.execute("SELECT status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()["status"]
-            if status in ("translated", "failed", "canceled"):
-                if job_id in worker.active_jobs.values():
-                    raise HTTPException(503, "上次任务正在结束")
-                store.capacity(db, owner)
-                if status == "translated" and (root / "translate-only").exists():
-                    (root / "translate-only").replace(root / "finish-only")
-                if not (root / "finish-only").is_file():
-                    raise HTTPException(409, "译音不可用")
-                (root / ".cancel").unlink(missing_ok=True)
-                db.execute("UPDATE jobs SET status='queued', error='', recoveries=0, updated_at=? WHERE id=?",
-                           (time.time(), job_id))
-        worker.wakeup.set()
+        worker.resume(job_id, owner)
         return public_job(store.job(job_id, owner))
 
     @app.post("/api/jobs/{job_id}/cancel")
@@ -730,7 +785,13 @@ def create_app(settings=None, start_worker=True):
         return FileResponse(path, media_type=media_type,
                             filename=row["filename"], content_disposition_type="inline")
 
-    @app.get("/")
+    if review:
+        from web.cloud import mount
+        from web.projects import mount_imports
+        mount(app, enqueue)
+        mount_imports(app)
+
+    @app.get("/classic" if review else "/")
     def index():
         return FileResponse(STATIC / "index.html")
 

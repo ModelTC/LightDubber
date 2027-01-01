@@ -17,15 +17,18 @@ ENV DUB_RUNTIME=/opt/lightdubber MODEL_DIR=/app/models DUB_RUN_ROOT=/app/outputs
     PYTHONUNBUFFERED=1 UV_PYTHON_DOWNLOADS=never
 
 FROM base AS runtime
-COPY requirements-*.txt lightdubber ./
-COPY scripts/install.sh scripts/link_ffmpeg.py scripts/weights.py ./scripts/
-COPY runtime/languages.py ./runtime/
+COPY requirements-*.txt ./
+COPY scripts/install.sh scripts/link_ffmpeg.py ./scripts/
 RUN --mount=type=bind,from=pycache,target=/packages \
-    if [ -d /packages/wheels ]; then export DUB_PACKAGE_DIR=/packages; fi \
- && UV_LINK_MODE=hardlink ./lightdubber setup --packages-only \
+    if [ -d /packages/wheels ]; then export DUB_PACKAGE_DIR=/packages UV_OFFLINE=1; fi \
+ && DUB_ENV=$DUB_RUNTIME/main TTS_ENV=$DUB_RUNTIME/tts VLLM_ENV=$DUB_RUNTIME/vllm \
+    TBDUB_ENV=$DUB_RUNTIME/tbdub UV_LINK_MODE=hardlink bash scripts/install.sh --translation vllm --tbdub \
  && rm -rf /root/.cache/uv
 COPY . .
-ENV HOST=0.0.0.0
+# A checkout created with umask 077 must also work under docker run --user.
+RUN chmod -R a+rX /app && chmod a+x /app/lightdubber
+# Numeric UIDs need a writable home and a username for the PyTorch compiler cache.
+ENV HOST=0.0.0.0 HOME=/app/outputs/.home USER=lightdubber
 EXPOSE 18320
 ENTRYPOINT ["./lightdubber"]
 CMD ["start", "--download"]

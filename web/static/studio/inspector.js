@@ -171,7 +171,18 @@ export class Inspector {
           } else if (schema.editor === 'dialogue') {
             content.append(this.speakers(node, document, media, true));
           } else if (schema.editor === 'translation') {
-            content.append(translationEditor(node, document, selectedUtterance(document,this.selection), () => this.changed()));
+            const targets = this.app.graph.edges.filter(e => e.source === node.id &&
+              this.app.graph.nodes.some(n => n.id === e.target && n.type === 'TTS'));
+            const tts = targets.length === 1 ? targets[0].target : null;
+            const state = tts ? await this.app.nodeState(tts) : {};
+            const dialogue = await this.data(state.outputs?.dialogue);
+            if (generation !== this.generation) return;
+            content.append(translationEditor(node, document, selectedUtterance(document, this.selection), () => this.changed(), {
+              dialogue, state, run: tts && (id => {
+                this.selection = {id};
+                this.app.run(tts);
+              })
+            }));
           }
           const edits = schema.parameters.find(field => field.name === 'edits');
           if (edits) content.append(el('details', {class:'review-files'},

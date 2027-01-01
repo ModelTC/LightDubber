@@ -1,4 +1,4 @@
-"""Execute a saved workflow in an isolated GPU process."""
+"""Run a saved workflow through the shared GPU scheduler."""
 
 import argparse
 import json
@@ -6,9 +6,10 @@ import os
 import traceback
 from pathlib import Path
 
-from runtime.processes import StagePool
+from runtime.scheduler import StageClient
 from runtime.utils import write_json
-from workflow.engine import execute
+from stages.recognition.mixed_language import foreign_dialogue_languages
+from workflow.engine import execute, validate_graph
 
 
 def node_snapshot(node):
@@ -19,22 +20,10 @@ class RunContext:
     def __init__(self, path):
         self.path = path
         self.request = json.loads(path.read_text())
-        self.config_path = path.parent / "config.json"
         self.config = self.request["config"]
-        write_json(self.config_path, self.config)
-        self.pool = None
-        self.state = {"status": "running", "nodes": {}}
-
-    def dispatch(self, python, call, log_path, environment):
-        if self.pool is None:
-            self.pool = StagePool(
-                self.config,
-                self.config_path,
-                int(os.environ["CUDA_VISIBLE_DEVICES"]),
-                self.path.parent / "engines",
-                warmup=False,
-            )
-        return self.pool.execute(python, call, log_path, environment)
+        self.pool = StageClient(os.environ["DUB_STAGE_SOCKET"])
+        _, _, order = validate_graph(self.request["graph"], self.request.get("target"))
+        self.state = {"status": "running", "nodes": {}, "order": order}
 
     def publish(self, event):
         self.state["nodes"][event["node_id"]] = node_snapshot(event)
@@ -43,17 +32,34 @@ class RunContext:
     def source(self, upload_id):
         return Path(self.request["sources"][upload_id])
 
+    def execute_to(self, target):
+        return execute(
+            self.request["graph"], self.config, Path(self.request["cache_directory"]),
+            self.source, emit=self.publish, target=target, execute_call=self.pool.execute,
+        )
+
+    def translate(self):
+        target = self.request.get("target")
+        if not self.request.get("check_language"):
+            return self.execute_to(target)
+        params = {node["id"]: node.get("params", {}) for node in self.request["graph"]["nodes"]}
+        if (not {"recognition", "translation", "translation_edit"} <= params.keys()
+                or params["recognition"].get("language", "auto") != "auto" or params["translation_edit"].get("edits")):
+            return self.execute_to(target)
+        result = self.execute_to("recognition")
+        if result["status"] != "succeeded":
+            return result
+        path = result["nodes"]["recognition"]["outputs"]["recognition"]
+        audio = json.loads(Path(path).read_text())
+        if (audio.get("segments") and audio.get("language") == params["translation"].get("target_language")
+                and not foreign_dialogue_languages(audio)):
+            result["translation_skipped"] = True
+            return result
+        return self.execute_to(target)
+
     def run(self):
         try:
-            result = execute(
-                self.request["graph"],
-                self.config,
-                Path(self.request["cache_directory"]),
-                self.source,
-                emit=self.publish,
-                target=self.request.get("target"),
-                execute_call=self.dispatch,
-            )
+            result = self.translate()
             result["nodes"] = {key: node_snapshot(node) for key, node in result["nodes"].items()}
             write_json(self.path.parent / "result.json", result)
             if result["status"] != "succeeded":
@@ -62,9 +68,6 @@ class RunContext:
             write_json(self.path.parent / "failure.json", {"error": str(error)})
             traceback.print_exc()
             raise
-        finally:
-            if self.pool is not None:
-                self.pool.close()
 
 
 if __name__ == "__main__":

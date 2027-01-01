@@ -7,6 +7,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
+from runtime.progress import activity
 from studio.review import binding_warnings, node_summary
 
 _INDEXES = OrderedDict()
@@ -29,6 +30,7 @@ class RunArtifacts:
     def __init__(self, store, workflow_id, run_id):
         self.directory = store.run_directory(workflow_id, run_id)
         self.root = store.directory(workflow_id).resolve()
+        self.imported = store.uploads.output(workflow_id) if (self.root / "translation.json").is_file() else None
         self.prefix = f"/api/studio/workflows/{workflow_id}/runs/{run_id}"
         self.request = read_object(self.directory / "request.json")
         self.sources = {str(Path(p).resolve()) for p in self.request.get("sources", {}).values()}
@@ -42,7 +44,8 @@ class RunArtifacts:
         if not path.is_absolute():
             return None
         path = path.resolve()
-        if not (path.is_relative_to(self.root) or str(path) in self.sources) or not path.is_file():
+        if not (path.is_relative_to(self.root) or str(path) in self.sources or
+                self.imported and path.is_relative_to(self.imported)) or not path.is_file():
             return None
         identity = hashlib.sha256(str(path).encode()).hexdigest()[:24]
         self.paths[identity] = path
@@ -180,6 +183,24 @@ class RunArtifacts:
                     node["status"] = row["status"]
         return state
 
+    def language_required(self):
+        state = self.snapshot()
+        if "translation_skipped" in state:
+            return state["translation_skipped"]
+        # Older reviews ran all the way to the mix even when every line was kept.
+        outputs = state.get("nodes", {}).get("translation_edit", {}).get("outputs", {})
+        if not outputs.get("translation"):
+            return False
+        try:
+            rows = self.manifest(outputs["translation"]).get("utterances", [])
+        except (MissingPreview, OSError, json.JSONDecodeError):
+            return False
+        speech = [row for row in rows if row.get("human_speech", True)]
+        return bool(speech) and all(
+            row.get("status") == "preserve_original" and row.get("reason") == "source_already_in_target_language"
+            and not row.get("target_text") and not row.get("manual_translation") for row in speech
+        )
+
     def node(self, row, node_id):
         nodes = self.snapshot(row).get("nodes", {})
         if node_id not in nodes:
@@ -291,13 +312,30 @@ class RunArtifacts:
         for node_id, node in nodes.items():
             if node_id in kinds:
                 node.update(self.summary(kinds[node_id], node.get("outputs", {})))
+            if kinds.get(node_id) == "Compose" and node["status"] in ("cached", "succeeded"):
+                report = node.get("outputs", {}).get("report")
+                if self.register(report):
+                    path = Path(report).resolve()
+                    if self.imported and path.is_relative_to(self.imported):
+                        source = self.register(str(self.imported / "report.json"))
+                        if source:
+                            path = self.paths[source["id"]]
+                    data = read_object(path)
+                    if details := data.get("lipsync_report"):
+                        if "translated" in data:
+                            details.setdefault("lines", {})["translated"] = data["translated"]
+                        node["lipsync_report"] = details
             outputs = {}
             for port, value in node.get("outputs", {}).items():
                 outputs[port] = self.port(value)
             node["outputs"] = outputs
             node.pop("artifacts", None)
             node.pop("signatures", None)
-            log = self.register(node.get("log"))
+            path = node.pop("log", None)
+            log = self.register(path)
+            if row["status"] == "running" and node["status"] == "running":
+                state["activity"] = activity(path if path and Path(path).resolve().is_relative_to(self.root) else None,
+                                             node_id, row["updated_at"])
             node["log_url"] = log["url"] if log else None
         for node_id, node in nodes.items():
             node["inputs"] = {

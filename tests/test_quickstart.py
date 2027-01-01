@@ -34,6 +34,7 @@ class QuickstartTests(unittest.TestCase):
             with self.subTest(command=command):
                 result = self.run_cli(*command, "--help")
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("studio", result.stdout.lower())
 
     def test_missing_runtime_explains_how_to_install(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,14 +45,29 @@ class QuickstartTests(unittest.TestCase):
 
     def test_invalid_device_and_ui_fail_before_download(self):
         for option in (["--gpu", "-1"], ["--gpu", "0,2"], ["--ui", "other"],
-                       ["--low-vram", "--ui", "studio"], ["--low-vram", "--backend", "api"]):
+                       ["--backend", "cloud", "--ui", "studio"], ["--backend", "cloud", "--download"],
+                       ["--low-vram", "--backend", "api"]):
             result = self.run_cli("start", *option)
             self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_cpu_workbench_needs_only_the_web_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python = Path(tmp) / "cloud/bin/python"
+            python.parent.mkdir(parents=True)
+            python.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            python.chmod(0o700)
+            (python.parent / "ffprobe").symlink_to(python)
+            result = self.run_cli("start", "--backend", "cloud", DUB_RUNTIME=tmp, MODEL_DIR=tmp,
+                                  PATH=str(python.parent) + os.pathsep + os.environ["PATH"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("web.cloud:create_app", result.stdout)
+            self.assertNotIn("torch", result.stdout)
 
     def test_lipsync_precision(self):
         import runpy
         cli = runpy.run_path(str(ROOT / "lightdubber"))
         for args, expected in (([], "bf16"), (["--low-vram"], "fp8"),
+                               (["--low-vram", "--ui", "studio"], "fp8"),
                                (["--low-vram", "--lipsync-precision", "bf16"], "bf16"),
                                (["--lipsync-precision", "fp8"], "fp8")):
             with self.subTest(args=args), patch("sys.argv", ["lightdubber", "start", *args]):

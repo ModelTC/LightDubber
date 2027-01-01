@@ -7,81 +7,34 @@ import signal
 import subprocess
 import threading
 import time
-from pathlib import Path
 
-from runtime.config import ROOT, load_config
+from runtime.config import ROOT
 from runtime.environment import native_environment
+from runtime.scheduler import StageClient
 from runtime.utils import write_json
 
 
 class RunQueue:
-    def __init__(self, store, config_path, gpus):
+    def __init__(self, store, worker):
         self.store = store
-        self.config_path = Path(config_path)
-        self.config = load_config(config_path)
-        self.gpus = gpus
-        self.stop = threading.Event()
-        self.wakeup = threading.Event()
+        self.config_path = worker.settings.config
+        self.socket = worker.model_socket
+        self.stop = worker.stop
+        self.wakeup = worker.wakeup
         self.lock = threading.Lock()
         self.processes = {}
-        self.threads = []
-        self.active_gpus = {}
-        self.errors = {}
 
-    def start(self):
-        for gpu in self.gpus:
-            thread = threading.Thread(target=self.work, args=(gpu,), daemon=True, name=f"studio-{gpu}")
-            self.threads.append(thread)
-            thread.start()
+    def claim(self, db, gpu, before):
+        row = db.execute(
+            "SELECT * FROM workflow_runs WHERE status='queued' AND created_at<=? ORDER BY created_at LIMIT 1",
+            (before,),
+        ).fetchone()
+        if row:
+            db.execute("UPDATE workflow_runs SET status='running',gpu=?,updated_at=? WHERE id=?",
+                       (gpu, time.time(), row["id"]))
+        return row
 
-    def status(self):
-        with self.lock:
-            workers = [
-                {
-                    "gpu": gpu,
-                    "alive": index < len(self.threads) and self.threads[index].is_alive(),
-                    "busy": gpu in self.active_gpus.values(),
-                }
-                for index, gpu in enumerate(self.gpus)
-            ]
-            alive = sum(worker["alive"] for worker in workers)
-            return {
-                "status": "stopped" if self.stop.is_set() else "ok" if alive == len(workers) else "degraded",
-                "total_workers": len(workers),
-                "alive_workers": alive,
-                "busy_workers": sum(worker["busy"] for worker in workers),
-                "workers": workers,
-                "errors": dict(self.errors),
-            }
-
-    def claim(self, gpu):
-        with self.store.uploads.connection(write=True) as db:
-            row = db.execute(
-                "SELECT * FROM workflow_runs WHERE status='queued' ORDER BY created_at LIMIT 1"
-            ).fetchone()
-            if row is None:
-                return None
-            db.execute(
-                "UPDATE workflow_runs SET status='running',gpu=?,updated_at=? WHERE id=?",
-                (gpu, time.time(), row["id"]),
-            )
-            return dict(row)
-
-    def work(self, gpu):
-        try:
-            while not self.stop.is_set():
-                row = self.claim(gpu)
-                if row is None:
-                    self.wakeup.wait(1)
-                    self.wakeup.clear()
-                    continue
-                self.run(row, gpu)
-        except Exception as error:
-            with self.lock:
-                self.errors[gpu] = str(error)
-            logging.exception("Studio GPU %s queue worker stopped", gpu)
-
-    def run(self, row, gpu):
+    def run(self, row):
         directory = self.store.run_directory(row["workflow_id"], row["id"])
         try:
             request_path = directory / "request.json"
@@ -104,11 +57,10 @@ class RunQueue:
                         stderr=subprocess.STDOUT,
                         start_new_session=True,
                         env=native_environment(
-                            python, {**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu), "PYTHONUNBUFFERED": "1"}
+                            python, {**os.environ, "CUDA_VISIBLE_DEVICES": "", "DUB_STAGE_SOCKET": self.socket, "PYTHONUNBUFFERED": "1"}
                         ),
                     )
                 self.processes[row["id"]] = process
-                self.active_gpus[row["id"]] = gpu
             cancel_deadline = None
             while True:
                 try:
@@ -139,7 +91,9 @@ class RunQueue:
         finally:
             with self.lock:
                 self.processes.pop(row["id"], None)
-                self.active_gpus.pop(row["id"], None)
+            if os.getenv("DUB_STAGED") == "1" and not self.stop.is_set():
+                # A canceled worker may have exited in the middle of a GPU stage.
+                StageClient(self.socket, directory / "worker.log").activate("idle")
 
     def finish(self, run_id, status):
         with self.store.uploads.connection(write=True) as db:
@@ -185,5 +139,3 @@ class RunQueue:
             except subprocess.TimeoutExpired:
                 self.signal_group(process, signal.SIGKILL)
                 process.wait(timeout=5)
-        for thread in self.threads:
-            thread.join(timeout=5)

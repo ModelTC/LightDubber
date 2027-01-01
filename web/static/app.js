@@ -371,10 +371,10 @@ function renderJob(job) {
   $("jobError").textContent = job.status === "canceled" ? "这次译制已取消。你可以重新提交视频，开始新的任务。" : job.error || "处理未完成，请重新提交或联系服务维护者。";
   if (running || queued) {
     $("stageTitle").textContent = queued ? (job.queue_position ? `排队第 ${job.queue_position} 位` : "正在等待处理") : job.stage_label;
-    $("stageDescription").textContent = queued ? "素材已准备好，轮到这个任务时将自动开始。" : "模型正在本机处理，完成后会自动显示预览和下载。";
+    $("stageDescription").textContent = queued ? "素材已准备好，轮到这个任务时将自动开始。" : job.activity?.detail || "模型正在本机处理，完成后会自动显示预览和下载。";
     $("jobProgressBar").style.width = `${queued ? 0 : job.progress}%`;
     $("jobProgressCaption").textContent = queued ? "等待 GPU 空闲" : "按处理阶段更新，不代表剩余时间";
-    $("jobProgressValue").textContent = queued ? "" : `阶段进度 ${job.progress}%`;
+    $("jobProgressValue").textContent = queued ? "" : `已完成 ${job.stages_done} / ${job.stages_total} 个步骤`;
     const group = queued ? -1 : stageGroups.findIndex((stages) => stages.includes(job.stage));
     [...$("stageList").children].forEach((item, index) => {
       item.classList.toggle("active", index === group);
@@ -443,6 +443,13 @@ function renderResult(job) {
     link.append(icon, label);
     return link;
   }));
+  if (job.can_review) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "校对译文";
+    button.onclick = () => location.assign(`/#review/${job.id}`);
+    $("resultDownloads").firstElementChild.after(button);
+  }
 }
 
 async function refreshJobs() {
